@@ -2,20 +2,28 @@
 
 ## Supported Versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+Only the current active release line receives security updates:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| 1.1.x   | :white_check_mark: |
+| < 1.1   | :x:                |
 
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
+Please do **not** open a public GitHub issue for security vulnerabilities.
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Report vulnerabilities privately using either of these channels:
+- **Email:** [bhagatsejal08@gmail.com](mailto:bhagatsejal08@gmail.com) (include `[ShramFlow Security]` in the subject line)
+- **GitHub Private Vulnerability Reporting:** via [ShramFlow-Labour-management-system](https://github.com/SejalBhagat03/ShramFlow-Labour-management-system) (if enabled in repository settings)
+
+Please include:
+1. A clear description of the issue and affected endpoint, file, or flow.
+2. Steps or a proof-of-concept to reproduce it.
+3. Potential impact (e.g., cross-tenant data access, privilege escalation, payment tampering).
+
+## Response Expectations
+
+- **Acknowledgement:** within 3 business days.
+- **Triage & fix plan:** shared once verified, prioritized by severity (critical auth/payment/tenant-isolation issues first).
+- **Secrets handling:** never commit `.env` files or API keys to version control; rotate any exposed credentials immediately.

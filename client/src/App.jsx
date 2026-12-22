@@ -38,7 +38,6 @@ const SupervisorDashboardV2 = React.lazy(() => import("./pages/SupervisorDashboa
 const LabourDashboardV2 = React.lazy(() => import("./pages/LabourDashboardV2"));
 const Projects = React.lazy(() => import("./pages/Projects"));
 const ProjectDetails = React.lazy(() => import("./pages/ProjectDetails"));
-const CommandCenter = React.lazy(() => import("./pages/CommandCenter"));
 const UserManagement = React.lazy(() => import("./pages/UserManagement"));
 const NotFound = React.lazy(() => import("./pages/NotFound"));
 const OcrScanner = React.lazy(() => import("./pages/OcrScanner"));
@@ -116,7 +115,7 @@ const DevPortIndicator = () => {
     if (import.meta.env.PROD) return null;
     return (
         <div className="fixed bottom-4 left-4 z-[100] bg-black/60 text-white text-[8px] sm:text-[10px] px-2 py-0.5 sm:py-1 rounded-full pointer-events-none opacity-40 hover:opacity-100 transition-opacity">
-            Dev Server: Port 8081
+            Dev Server: Port 8080
         </div>
     );
 };
@@ -131,13 +130,6 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
 
     if (!isAuthenticated) {
         return <Navigate to="/" replace />;
-    }
-
-    // Logged in but RECOVERY MODE
-    // We allow access but the dashboard will show limited data.
-    if (user?.email === 'system@recovery.mode') {
-        // Pass through, but maybe we can trigger a toast in the Dashboard component instead.
-        // For now, just let them in so they see the UI.
     }
 
     // Logged in but role missing
@@ -431,10 +423,10 @@ const App = () => (
                 <AuthProvider>
                     <ErrorBoundary>
                         <AppRoutes />
+                        <Chatbot />
+                        <Commander />
+                        <OfflineIndicator />
                     </ErrorBoundary>
-                    <Chatbot />
-                    <Commander />
-                    <OfflineIndicator />
                     <DevPortIndicator />
                 </AuthProvider>
             </BrowserRouter>

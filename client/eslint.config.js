@@ -39,6 +39,8 @@ export default [
       ...js.configs.recommended.rules,
       ...reactHooks.configs.recommended.rules,
       'react-refresh/only-export-components': 'off',
+      // Re-enable no-unused-vars once eslint-plugin-react (react/jsx-uses-vars) is installed;
+      // otherwise plain ESLint flags JSX component imports as unused.
       'no-unused-vars': 'off',
       'react/prop-types': 'off',
       'no-undef': 'error',

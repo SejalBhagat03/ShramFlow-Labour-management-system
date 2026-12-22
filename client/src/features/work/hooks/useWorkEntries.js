@@ -2,7 +2,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { useToast } from '@/features/shared/hooks/use-toast';
 import { workService } from '@/features/work/services/workService';
-import { WorkEntry as WorkEntryModel } from '@/features/work/models/WorkEntry';
 
 export const useWorkEntries = (labourerId, { page = 1, limit = 10, status, search = '' } = {}) => {
     const { user } = useAuth();
@@ -70,6 +69,13 @@ export const useWorkEntries = (labourerId, { page = 1, limit = 10, status, searc
                 title: 'Entry Approved',
                 description: 'Work entry has been approved.'
             });
+        },
+        onError: (error) => {
+            toast({
+                title: 'Approval Failed',
+                description: error.message || 'Could not approve work entry.',
+                variant: 'destructive'
+            });
         }
     });
 
@@ -86,6 +92,13 @@ export const useWorkEntries = (labourerId, { page = 1, limit = 10, status, searc
                 title: 'Bulk Approved',
                 description: `${data.length} work entries have been approved.`
             });
+        },
+        onError: (error) => {
+            toast({
+                title: 'Bulk Approval Failed',
+                description: error.message || 'Could not approve selected entries.',
+                variant: 'destructive'
+            });
         }
     });
 
@@ -100,6 +113,13 @@ export const useWorkEntries = (labourerId, { page = 1, limit = 10, status, searc
             toast({
                 title: 'Entry Flagged',
                 description: 'Work entry has been flagged for review.',
+                variant: 'destructive'
+            });
+        },
+        onError: (error) => {
+            toast({
+                title: 'Flagging Failed',
+                description: error.message || 'Could not flag work entry.',
                 variant: 'destructive'
             });
         }

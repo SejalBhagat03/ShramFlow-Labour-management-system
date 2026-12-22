@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { supabase } from '@/api/supabase';
+import { API_BASE } from '@/api/api';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { useToast } from '@/features/shared/hooks/use-toast';
 import { offlineSyncService } from '@/features/work/services/offlineSyncService';
@@ -17,7 +17,7 @@ export const useLabourers = ({ page = 1, limit = 10, search = '' } = {}) => {
 
             try {
                 const params = new URLSearchParams({ page, limit, search });
-                const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers?${params}`, {
+                const response = await fetch(`${API_BASE}/api/labourers?${params}`, {
                     headers: {
                         'Authorization': `Bearer ${session?.access_token}`
                     }
@@ -83,7 +83,7 @@ export const useLabourers = ({ page = 1, limit = 10, search = '' } = {}) => {
                     throw new Error('Invalid email format (or phone number invalid)');
                 }
 
-                const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers/create-user`, {
+                const response = await fetch(`${API_BASE}/api/labourers/create-user`, {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -93,8 +93,7 @@ export const useLabourers = ({ page = 1, limit = 10, search = '' } = {}) => {
                         email: emailToUse,
                         password: formData.password,
                         fullName: formData.name,
-                        phone: formData.phone,
-                        orgId: user.organization_id
+                        phone: formData.phone
                     })
                 });
 
@@ -108,7 +107,7 @@ export const useLabourers = ({ page = 1, limit = 10, search = '' } = {}) => {
             }
 
             // 2. Create the worker profile in the 'labourers' table via backend
-            const profileResponse = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers`, {
+            const profileResponse = await fetch(`${API_BASE}/api/labourers`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -153,7 +152,7 @@ export const useLabourers = ({ page = 1, limit = 10, search = '' } = {}) => {
 
     const updateLabourer = useMutation({
         mutationFn: async ({ id, ...formData }) => {
-            const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers/${id}`, {
+            const response = await fetch(`${API_BASE}/api/labourers/${id}`, {
                 method: 'PATCH',
                 headers: {
                     'Content-Type': 'application/json',
@@ -187,7 +186,7 @@ export const useLabourers = ({ page = 1, limit = 10, search = '' } = {}) => {
     const deleteLabourer = useMutation({
         mutationFn: async (id) => {
             const token = session?.access_token;
-            const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers/${id}`, {
+            const response = await fetch(`${API_BASE}/api/labourers/${id}`, {
                 method: 'DELETE',
                 headers: {
                     'Authorization': `Bearer ${token}`
@@ -231,13 +230,16 @@ export const useLabourBalance = (id) => {
     return useQuery({
         queryKey: ['labour_balance', id],
         queryFn: async () => {
-            const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers/${id}/balance`, {
+            const response = await fetch(`${API_BASE}/api/labourers/${id}/balance`, {
                 headers: { 'Authorization': `Bearer ${session?.access_token}` }
             });
-            if (!response.ok) return 0;
+            if (!response.ok) {
+                const err = await response.json().catch(() => ({}));
+                throw new Error(err.error || 'Failed to fetch labourer balance');
+            }
             return await response.json();
         },
-        enabled: !!id && !!session
+        enabled: !!id && !!session?.access_token
     });
 };
 
@@ -246,12 +248,15 @@ export const useLabourStats = (id) => {
     return useQuery({
         queryKey: ['labour_stats', id],
         queryFn: async () => {
-            const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/labourers/${id}/stats`, {
+            const response = await fetch(`${API_BASE}/api/labourers/${id}/stats`, {
                 headers: { 'Authorization': `Bearer ${session?.access_token}` }
             });
-            if (!response.ok) return { total_earned: 0, total_paid: 0 };
+            if (!response.ok) {
+                const err = await response.json().catch(() => ({}));
+                throw new Error(err.error || 'Failed to fetch labourer stats');
+            }
             return await response.json();
         },
-        enabled: !!id && !!session
+        enabled: !!id && !!session?.access_token
     });
 };

@@ -63,11 +63,12 @@ exports.restoreItem = async (req, res, next) => {
 
         if (restoreError) throw restoreError;
 
-        // 3. Delete from trash
+        // 3. Delete from trash (scoped to org)
         const { error: deleteError } = await supabase
             .from('trash')
             .delete()
-            .eq('id', id);
+            .eq('id', id)
+            .eq('organization_id', req.orgId);
 
         if (deleteError) throw deleteError;
 
@@ -119,11 +120,12 @@ exports.permanentDelete = async (req, res, next) => {
             if (permDeleteError) throw permDeleteError;
         }
 
-        // 3. Delete from trash
+        // 3. Delete from trash (scoped to org)
         const { error: deleteError } = await supabase
             .from('trash')
             .delete()
-            .eq('id', id);
+            .eq('id', id)
+            .eq('organization_id', req.orgId);
 
         if (deleteError) throw deleteError;
 

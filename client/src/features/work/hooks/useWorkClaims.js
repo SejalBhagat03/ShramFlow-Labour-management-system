@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useToast } from '@/features/shared/hooks/use-toast';
+import { getISTDateString } from '@/features/shared/utils/utils';
 import { workService } from '@/features/work/services/workService';
 
 /**
@@ -11,11 +12,8 @@ export const useMyWorkClaims = (labourerId) => {
         queryKey: ['my_work_claims', labourerId],
         queryFn: async () => {
             if (!labourerId) return [];
-            // This service method needs to be implemented or we use the direct supabase call if not ready yet
-            // For now, let's keep the direct logic if service isn't fully robust, or switch to service.
-            // Based on plan, we switch to service.
-            // NOTE: workService.getWorkEntries returns WorkEntry objects.
-            return workService.getWorkEntries(labourerId);
+            const result = await workService.getWorkEntries(labourerId);
+            return Array.isArray(result) ? result : (result?.data || []);
         },
         enabled: !!labourerId
     });
@@ -26,15 +24,13 @@ export const useMyWorkClaims = (labourerId) => {
  * @param {string} labourerId
  */
 export const useTodayClaim = (labourerId) => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getISTDateString();
     return useQuery({
         queryKey: ['today_claim', labourerId, today],
         queryFn: async () => {
-            // We might need to add getTodayClaim to workService
             if (!labourerId) return null;
-            // Fallback to service or direct call. 
-            // Implementing logic via service would be cleaner.
-            const entries = await workService.getWorkEntries(labourerId);
+            const result = await workService.getWorkEntries(labourerId);
+            const entries = Array.isArray(result) ? result : (result?.data || []);
             return entries.find(e => e.date === today) || null;
         },
         enabled: !!labourerId

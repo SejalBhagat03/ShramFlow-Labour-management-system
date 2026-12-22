@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppLayout } from '@/layouts/AppLayout';
+import { PageHeader } from '@/features/shared/components/PageHeader';
 import { useWorkEntries } from '@/features/work/hooks/useWorkEntries';
 import { useLabourers } from '@/features/workforce/hooks/useLabourers';
 import { Button } from '@/components/ui/button';
@@ -77,7 +78,7 @@ const WorkEntries = () => {
         setPage(1);
     };
     
-    const { labourers } = useLabourers();
+    const { labourers } = useLabourers({ limit: 200 });
 
     const { data: projects = [] } = useQuery({
         queryKey: ['projects'],
@@ -170,26 +171,18 @@ const WorkEntries = () => {
     return (
         <AppLayout>
             <div className="space-y-8 pb-12 animate-fade-in">
-                {/* 🎯 Premium Header */}
-                <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 relative">
-                    <div className="relative z-10">
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 text-blue-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-blue-200/50 backdrop-blur-md animate-slide-down">
-                            <LayoutGrid className="h-3 w-3" />
-                            Work Intelligence System
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            Work <span className="text-blue-600">Records</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <ClipboardPlus className="h-4 w-4 text-blue-500" />
-                            {pagination.total || 0} Total Activities Logged • All Sites
-                        </p>
-                    </div>
-                    
-                    <div className="flex items-center gap-3 animate-slide-up">
+                <PageHeader
+                    eyebrow="Work Intelligence System"
+                    eyebrowIcon={LayoutGrid}
+                    title="Work"
+                    accent="Records"
+                    description={`${pagination.total || 0} Total Activities Logged • All Sites`}
+                    descriptionIcon={ClipboardPlus}
+                    actions={
+                        <>
                         <Button
                             variant="ghost"
-                            className="hidden lg:flex rounded-2xl h-11 px-4 font-black text-[10px] uppercase tracking-widest text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 transition-all border border-emerald-100"
+                            className="hidden lg:flex rounded-2xl h-11 px-4 font-black text-[10px] uppercase tracking-widest text-primary hover:bg-primary/10 hover:text-primary transition-all border border-primary/20"
                             onClick={handleApproveVerified}
                             disabled={approveBulkWorkEntries.isPending || !workEntries.some(e => (e.status === 'submitted' || e.status === 'pending') && !e.is_anomaly)}
                         >
@@ -198,30 +191,31 @@ const WorkEntries = () => {
                         </Button>
                         <Button
                             variant="outline"
-                            className="rounded-2xl h-11 px-6 font-black text-[10px] uppercase tracking-widest border-slate-200 hover:bg-slate-50 shadow-sm active:scale-95 transition-all"
+                            className="rounded-2xl h-11 px-6 font-black text-[10px] uppercase tracking-widest border-border hover:bg-muted/60 shadow-sm active:scale-95 transition-all"
                             onClick={() => setIsAddModalOpen(true)}
                         >
-                            <ClipboardPlus className="h-4 w-4 mr-2 text-blue-600" />
+                            <ClipboardPlus className="h-4 w-4 mr-2 text-primary" />
                             Single Entry
                         </Button>
                         <Button
-                            className="bg-slate-900 hover:bg-slate-800 text-white font-black h-11 px-6 rounded-2xl shadow-lg active:scale-95 transition-all text-[10px] uppercase tracking-widest"
+                            className="bg-primary hover:bg-primary/90 text-primary-foreground font-black h-11 px-6 rounded-2xl shadow-glow-sm active:scale-95 transition-all text-[10px] uppercase tracking-widest"
                             onClick={() => navigate('/work-entries/group')}
                         >
                             <Users className="h-4 w-4 mr-2" />
                             Group Entry
                         </Button>
-                    </div>
-                </div>
+                        </>
+                    }
+                />
 
                 {/* Filters and Stats */}
                 <div className="grid grid-cols-1 md:grid-cols-4 gap-6 animate-slide-up">
                     <div className="md:col-span-3 flex flex-col md:flex-row gap-4">
                         <div className="relative flex-1 group">
-                            <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-blue-600 transition-colors" />
+                            <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground group-focus-within:text-primary transition-colors" />
                             <Input
                                 placeholder="Search by name or task..."
-                                className="pl-12 h-12 bg-white border-slate-100 rounded-[1.25rem] text-sm font-medium shadow-soft focus:border-blue-500 focus:ring-blue-500/10 transition-all"
+                                className="pl-12 h-12 bg-card border-border rounded-[1.25rem] text-sm font-medium shadow-soft focus:border-primary focus:ring-primary/10 transition-all"
                                 value={search}
                                 onChange={handleSearch}
                             />

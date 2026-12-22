@@ -9,7 +9,7 @@ const { protect, authorize } = require('../middlewares/authMiddleware');
  */
 router.get('/', protect, authorize(['supervisor']), async (req, res, next) => {
     try {
-        const isSuperAdmin = req.user.user_metadata?.role === 'superadmin';
+        const isSuperAdmin = Boolean(req.isSuperAdmin || req.userRoles?.includes('superadmin'));
         
         let query = supabase
             .from('audit_logs')
@@ -18,6 +18,9 @@ router.get('/', protect, authorize(['supervisor']), async (req, res, next) => {
             .limit(100);
 
         if (!isSuperAdmin) {
+            if (!req.orgId) {
+                return res.status(403).json({ error: 'Invalid organization context' });
+            }
             query = query.eq('organization_id', req.orgId);
         }
 

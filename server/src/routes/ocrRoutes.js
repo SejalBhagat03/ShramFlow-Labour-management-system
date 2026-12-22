@@ -4,11 +4,28 @@ const multer = require('multer');
 const ocrController = require('../controllers/ocrController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
 
-// Configure multer to store uploaded files in a memory buffer
+const ALLOWED_MIME_TYPES = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/heic',
+    'image/heif'
+]);
+
+// Configure multer to store uploaded image files in a bounded memory buffer
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-        fileSize: 10 * 1024 * 1024 // 10 MB limit to prevent excessive memory usage
+        fileSize: 10 * 1024 * 1024 // 10 MB limit
+    },
+    fileFilter: (req, file, cb) => {
+        if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+            const err = new Error('Only image files (JPEG, PNG, WebP, HEIC) are allowed');
+            err.statusCode = 400;
+            return cb(err, false);
+        }
+        cb(null, true);
     }
 });
 

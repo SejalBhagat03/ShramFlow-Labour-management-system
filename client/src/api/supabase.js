@@ -66,7 +66,10 @@ const customFetch = async (url, options) => {
         blacklistedHosts.set(host, now + CIRCUIT_BREAKER_DURATION_MS);
 
         if (now - lastLoggedTime > LOG_THROTTLE_MS) {
-            console.warn(`[Supabase Fetch] Host ${host} unreachable. Circuit breaker active for 60s.`);
+            const cbMessage = CIRCUIT_BREAKER_DURATION_MS > 0
+                ? `Circuit breaker active for ${Math.round(CIRCUIT_BREAKER_DURATION_MS / 1000)}s.`
+                : 'Circuit breaker disabled (debug mode).';
+            console.warn(`[Supabase Fetch] Host ${host} unreachable. ${cbMessage}`);
             lastLoggedTime = now;
         }
 

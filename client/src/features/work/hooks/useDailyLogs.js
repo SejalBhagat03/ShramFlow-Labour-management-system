@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/api/supabase";
 import { useAuth } from "@/features/auth/hooks/useAuth";
+import { getISTDateString } from "@/features/shared/utils/utils";
 import { toast } from "sonner";
 import { startOfMonth, endOfMonth, format } from "date-fns";
 
@@ -8,15 +9,15 @@ export function useDailyLogs(selectedDate) {
     const { user } = useAuth();
     const queryClient = useQueryClient();
     const userRole = user?.role;
+    const selectedDateStr = selectedDate ? getISTDateString(selectedDate) : null;
 
     const { data: logs = [], isLoading } = useQuery({
-        queryKey: ["daily-logs", user?.id, selectedDate?.toISOString()],
+        queryKey: ["daily-logs", user?.id, selectedDateStr],
         queryFn: async () => {
             let query = supabase.from("daily_logs").select("*").order("created_at", { ascending: false });
 
-            if (selectedDate) {
-                const dateStr = selectedDate.toISOString().split("T")[0];
-                query = query.eq("date", dateStr);
+            if (selectedDateStr) {
+                query = query.eq("date", selectedDateStr);
             }
 
             const { data, error } = await query;
@@ -32,7 +33,7 @@ export function useDailyLogs(selectedDate) {
                 .from("daily_logs")
                 .insert({
                     user_id: user.id,
-                    transaction_date: formData.date,
+                    date: formData.date,
                     title: formData.title,
                     description: formData.description || null,
                     image_url: formData.image_url || null,

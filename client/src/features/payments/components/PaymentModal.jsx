@@ -24,13 +24,12 @@ import {
     Eye,
     FileText,
 } from "lucide-react";
-import { cn } from "@/features/shared/utils/utils";
-import { useLabourers } from "@/features/workforce/hooks/useLabourers";
+import { cn, getISTDateString } from "@/features/shared/utils/utils";
+import { useLabourBalance } from "@/features/workforce/hooks/useLabourers";
 import { generatePaymentReceipt } from "@/features/shared/utils/pdfGenerator";
 
 const LabourBalanceDisplay = ({ labourId }) => {
-    const { getLabourBalance } = useLabourers();
-    const balanceQuery = getLabourBalance(labourId);
+    const balanceQuery = useLabourBalance(labourId);
     
     const balance = balanceQuery.data;
     const loading = balanceQuery.isLoading;
@@ -68,7 +67,7 @@ export const PaymentModal = ({
         method: "cash",
         payment_type: "advance",
         deduction_reason: "",
-        transaction_date: new Date().toISOString().split("T")[0],
+        transaction_date: getISTDateString(),
     });
 
     useEffect(() => {
@@ -79,7 +78,7 @@ export const PaymentModal = ({
                 method: "cash",
                 payment_type: "advance",
                 deduction_reason: "",
-                transaction_date: new Date().toISOString().split("T")[0],
+                transaction_date: getISTDateString(),
             });
         }
     }, [isOpen, mode]);

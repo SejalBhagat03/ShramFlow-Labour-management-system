@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -89,7 +90,7 @@ export const WorkAcknowledgmentList = ({
                 </CardHeader>
                 <CardContent className="space-y-3">
                     {acknowledgments.map((ack) => {
-                        const workEntry = ack.daily_work_register;
+                        const workEntry = ack.work_entries || ack.daily_work_register;
 
                         return (
                             <div key={ack.id} className="p-4 rounded-xl border bg-card hover:shadow-md transition-shadow">
@@ -108,7 +109,7 @@ export const WorkAcknowledgmentList = ({
                                             <span className="text-lg font-bold">{workEntry?.meters || 0}m</span>
                                             <span className="text-muted-foreground">→</span>
                                             <span className="text-lg font-bold text-success">
-                                                ₹{Number(workEntry?.calculated_amount || 0).toLocaleString()}
+                                                ₹{Number(workEntry?.amount ?? workEntry?.calculated_amount ?? 0).toLocaleString()}
                                             </span>
                                         </div>
                                     </div>
@@ -167,7 +168,7 @@ export const WorkAcknowledgmentList = ({
                         {selectedAck && (
                             <div className="p-3 rounded-xl bg-muted/50 border border-border/40">
                                 <p className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground/80 mb-1">{t("supervisorRecorded")}</p>
-                                <p className="font-bold text-lg">{selectedAck.daily_work_register?.meters || 0}m</p>
+                                <p className="font-bold text-lg">{(selectedAck.work_entries || selectedAck.daily_work_register)?.meters || 0}m</p>
                             </div>
                         )}
 

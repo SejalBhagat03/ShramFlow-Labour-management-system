@@ -15,6 +15,7 @@ import { Loader2, Banknote, Smartphone, Building2 } from "lucide-react";
 import { notificationService } from "@/features/admin/services/notificationService";
 import { useToast } from "@/features/shared/hooks/use-toast";
 import { useAuth } from "@/features/auth/hooks/useAuth";
+import { getISTDateString } from "@/features/shared/utils/utils";
 
 /**
  * Dialog to approve an advance request and record the payment.
@@ -24,7 +25,7 @@ export function ApproveAdvanceDialog({ open, onOpenChange, request, onSuccess })
     const { toast } = useToast();
     const [loading, setLoading] = useState(false);
     const [method, setMethod] = useState("cash");
-    const [date, setDate] = useState(new Date().toISOString().split("T")[0]);
+    const [date, setDate] = useState(() => getISTDateString());
 
     if (!request) return null;
 

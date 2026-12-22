@@ -5,6 +5,7 @@ import { AppLayout } from '@/layouts/AppLayout';
 import { useLabourers } from '@/features/workforce/hooks/useLabourers';
 import { useProjects } from '@/features/projects/hooks/useProjects';
 import { useFocusProject } from '@/features/projects/hooks/useFocusProject';
+import { getISTDateString } from '@/features/shared/utils/utils';
 import { workService } from '@/features/work/services/workService';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -63,14 +64,14 @@ const GroupWorkEntry = () => {
     const { t } = useTranslation();
     const { user } = useAuth();
     const navigate = useNavigate();
-    const { labourers, isLoading: isLoadingLabourers } = useLabourers();
+    const { labourers, isLoading: isLoadingLabourers } = useLabourers({ limit: 200 });
     const { projects } = useProjects();
     const { focusProjectId } = useFocusProject();
 
     const [projectId, setProjectId] = useState(focusProjectId || '');
     const [evidenceUrl, setEvidenceUrl] = useState(null);
     const [step, setStep] = useState(1); // 1: Setup, 2: Finalize meters
-    const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+    const [date, setDate] = useState(() => getISTDateString());
     const [location, setLocation] = useState('');
     const [taskType, setTaskType] = useState('');
     const [totalArea, setTotalArea] = useState(0);
@@ -81,29 +82,35 @@ const GroupWorkEntry = () => {
     const [isSuccessModalOpen, setIsSuccessModalOpen] = useState(false);
     const [savedWorkers, setSavedWorkers] = useState([]); 
     const [cloneLoading, setCloneLoading] = useState(false);
-    const [yesterdayFound, setYesterdayFound] = useState(false);
     const [projectStats, setProjectStats] = useState({ done: 0, target: 0 });
+
+    // Declared before effects that depend on it (fixes TDZ ReferenceError)
+    const activeProject = useMemo(() => projects.find(p => p.id === projectId), [projects, projectId]);
 
     // Fetch Project Progress
     useEffect(() => {
-        if (projectId) {
-            const fetchStats = async () => {
-                try {
-                    const { data } = await supabase
-                        .from('work_entries')
-                        .select('meters')
-                        .eq('project_id', projectId)
-                        .eq('is_deleted', false);
-                    
-                    const done = (data || []).reduce((sum, e) => sum + (e.meters || 0), 0);
-                    const target = activeProject?.total_work_target || 0;
-                    setProjectStats({ done, target });
-                } catch (err) {
-                    console.error("Stats fetch error:", err);
-                }
-            };
-            fetchStats();
-        }
+        if (!projectId) return;
+        let cancelled = false;
+        const fetchStats = async () => {
+            try {
+                const { data } = await supabase
+                    .from('work_entries')
+                    .select('meters')
+                    .eq('project_id', projectId)
+                    .eq('is_deleted', false);
+
+                if (cancelled) return;
+                const done = (data || []).reduce((sum, e) => sum + (e.meters || 0), 0);
+                const target = activeProject?.total_work_target || 0;
+                setProjectStats({ done, target });
+            } catch (err) {
+                console.error("Stats fetch error:", err);
+            }
+        };
+        fetchStats();
+        return () => {
+            cancelled = true;
+        };
     }, [projectId, activeProject]);
 
     // Quick Crew selection (most active workers)
@@ -149,8 +156,6 @@ const GroupWorkEntry = () => {
     }, [selectedLabours, labourers, tempRates]);
 
     // --- SMART UX: Auto-Fill project details ---
-    const activeProject = useMemo(() => projects.find(p => p.id === projectId), [projects, projectId]);
-    
     useEffect(() => {
         if (activeProject) {
             setTaskType(activeProject.work_type || '');
@@ -163,9 +168,8 @@ const GroupWorkEntry = () => {
         if (!projectId) return;
         setCloneLoading(true);
         try {
-            const yesterday = new Date();
-            yesterday.setDate(yesterday.getDate() - 1);
-            const dateStr = yesterday.toISOString().split('T')[0];
+            const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+            const dateStr = getISTDateString(yesterday);
 
             const { data, error } = await workService.getProjectEntriesByDate(projectId, dateStr);
             if (error) throw error;
@@ -242,23 +246,26 @@ const GroupWorkEntry = () => {
             });
             toast.info(`Work divided equally: ${metersPerLabour.toFixed(1)}m per labour`);
         } else {
-            // Use manually assigned meters
-            const unassignedLabours = selectedLabours.filter(id => !labourMeters[id] || labourMeters[id] === 0);
+            // Use manually assigned meters (avoid mutating React state directly)
+            const effectiveMeters = { ...labourMeters };
+            const unassignedLabours = selectedLabours.filter(id => !effectiveMeters[id] || effectiveMeters[id] === 0);
 
             if (unassignedLabours.length > 0 && remainingMeters > 0) {
                 const metersPerUnassigned = remainingMeters / unassignedLabours.length;
                 unassignedLabours.forEach(id => {
-                    labourMeters[id] = metersPerUnassigned;
+                    effectiveMeters[id] = metersPerUnassigned;
                 });
+                setLabourMeters(effectiveMeters);
                 toast.info(`Remaining ${remainingMeters.toFixed(1)}m divided among ${unassignedLabours.length} unassigned labourers`);
             }
 
             distribution = selectedLabours.map(id => {
                 const rate = tempRates[id] || 0;
+                const assigned = effectiveMeters[id] || 0;
                 return {
                     labourId: id,
-                    meters: labourMeters[id] || 0,
-                    payment: (labourMeters[id] || 0) * rate,
+                    meters: assigned,
+                    payment: assigned * rate,
                     autoAssigned: !labourMeters[id] || labourMeters[id] === 0,
                     rateUsed: rate
                 };
@@ -351,7 +358,7 @@ const GroupWorkEntry = () => {
                                 <ArrowLeft className="h-4 w-4" />
                             </Button>
                             <div>
-                                <h1 className="text-xl sm:text-2xl md:text-3xl font-semibold tracking-tight text-foreground">{t('groupWorkEntry')}</h1>
+                                <h1 className="page-title">{t('groupWorkEntry')}</h1>
                                 <p className="text-muted-foreground mt-1 text-xs sm:text-sm font-medium">
                                     {step === 1 ? 'Step 1: Setup group and select labourers' : 'Step 2: Finalize work meters after completion'}
                                 </p>

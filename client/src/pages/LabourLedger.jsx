@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { pdfService } from '@/features/admin/services/pdfService';
 import { cn } from '@/features/shared/utils/utils';
+import { toast } from 'sonner';
 
 const LabourLedger = () => {
     const { id } = useParams();
@@ -55,9 +56,11 @@ const LabourLedger = () => {
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['labour_ledger', id] });
             queryClient.invalidateQueries({ queryKey: ['labourers'] });
+            queryClient.invalidateQueries({ queryKey: ['payments'] });
+            toast.success('Pending balance settled successfully.');
         },
         onError: (err) => {
-            alert(err.message);
+            toast.error(err.message || 'Failed to settle balance.');
         }
     });
 
@@ -91,7 +94,7 @@ const LabourLedger = () => {
                                 <ArrowLeft className="h-4 w-4" />
                             </Button>
                             <div>
-                                <h1 className="text-xl sm:text-2xl md:text-3xl font-semibold tracking-tight text-foreground">Labour Ledger</h1>
+                                <h1 className="page-title">Labour <span className="text-primary">Ledger</span></h1>
                                 <p className="text-muted-foreground mt-1 text-xs sm:text-sm font-medium">Detailed financial history for {ledger?.name || '...'}</p>
                             </div>
                         </div>

@@ -1,6 +1,7 @@
 import { useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { AppLayout } from "@/layouts/AppLayout";
+import { PageHeader } from "@/features/shared/components/PageHeader";
 import { usePayments } from "@/features/payments/hooks/usePayments";
 import { useLabourers } from "@/features/workforce/hooks/useLabourers";
 import { Button } from "@/components/ui/button";
@@ -37,14 +38,13 @@ import { PaymentModal } from "@/features/payments/components/PaymentModal";
 const Payments = () => {
     const { user } = useAuth();
     const { t } = useTranslation();
-    const { payments, isLoading, totalPaid, totalPending, createManualPayment } = usePayments();
-    const { labourers } = useLabourers();
+    const { payments, isLoading, totalPaid, totalPending, createManualPayment, autoSettle } = usePayments();
+    const { labourers } = useLabourers({ limit: 200 });
     const [search, setSearch] = useState("");
     const [statusFilter, setStatusFilter] = useState("all");
     const [isAddModalOpen, setIsAddModalOpen] = useState(false);
     const [selectedPayment, setSelectedPayment] = useState(null);
     const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
-    const { autoSettle } = usePayments();
 
     const handleAutoSettle = async () => {
         if (window.confirm("Run intelligent auto-settlement? This will pay all approved work entries using Cash method (up to ₹15k per person safety limit).")) {
@@ -81,7 +81,7 @@ const Payments = () => {
     };
 
     const handleShare = async (payment) => {
-        const receiptText = `ShramFlow Payment Receipt\nLabourer: ${payment.labourer?.name}\nAmount: ₹${Number(payment.amount).toLocaleString()}\nDate: ${formatDate(payment.transaction_date)}\nMethod: ${payment.method.toUpperCase()}\nStatus: ${payment.status.toUpperCase()}`;
+        const receiptText = `ShramFlow Payment Receipt\nLabourer: ${payment.labourer?.name || 'Unknown'}\nAmount: ₹${Number(payment.amount || 0).toLocaleString()}\nDate: ${formatDate(payment.transaction_date)}\nMethod: ${(payment.method || 'N/A').toUpperCase()}\nStatus: ${(payment.status || 'N/A').toUpperCase()}`;
         if (navigator.share) {
             try { await navigator.share({ title: 'Payment Receipt', text: receiptText }); } catch (err) { console.error("Share failed", err); }
         } else {
@@ -90,16 +90,25 @@ const Payments = () => {
         }
     };
 
+    const escapeCsvCell = (value) => {
+        let str = value === null || value === undefined ? '' : String(value);
+        if (/^[=+\-@\t\r]/.test(str)) {
+            str = `'${str}`;
+        }
+        return `"${str.replace(/"/g, '""')}"`;
+    };
+
     const handleExportCSV = () => {
         const csvContent = [
-            ["Labourer", "Amount", "Method", "Date", "Status"].join(","),
-            ...payments.map((p) => [p.labourer?.name || "Unknown", p.amount, p.method, p.transaction_date, p.status].join(",")),
+            ["Labourer", "Amount", "Method", "Date", "Status"].map(escapeCsvCell).join(","),
+            ...payments.map((p) => [p.labourer?.name || "Unknown", p.amount, p.method, p.transaction_date, p.status].map(escapeCsvCell).join(",")),
         ].join("\n");
-        const blob = new Blob([csvContent], { type: "text/csv" });
+        const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `payments-${new Date().toISOString().split("T")[0]}.csv`;
+        const todayIST = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        a.download = `payments-${todayIST}.csv`;
         a.click();
         URL.revokeObjectURL(url);
     };
@@ -107,43 +116,37 @@ const Payments = () => {
     return (
         <AppLayout>
             <div className="space-y-8 animate-fade-in pb-12">
-                {/* 🎯 Premium Header */}
-                <div className="premium-header relative">
-                    <div>
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 text-blue-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-blue-200/50 backdrop-blur-md">
-                            <Wallet className="h-3 w-3" />
-                            Financial Ledger
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            Wage <span className="text-blue-600">Tracking</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <Activity className="h-4 w-4 text-blue-500" />
-                            Manage payments, advances, and transaction history.
-                        </p>
-                    </div>
-                    <div className="flex items-center gap-3">
+                <PageHeader
+                    eyebrow="Financial Ledger"
+                    eyebrowIcon={Wallet}
+                    title="Wage"
+                    accent="Tracking"
+                    description="Manage payments, advances, and transaction history."
+                    descriptionIcon={Activity}
+                    actions={
+                        <>
                         <Button 
                             variant="ghost" 
-                            className="hidden lg:flex rounded-2xl h-11 px-4 font-black text-[10px] uppercase tracking-widest text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700 transition-all border border-emerald-100"
+                            className="hidden lg:flex rounded-2xl h-11 px-4 font-black text-[10px] uppercase tracking-widest text-primary hover:bg-primary/10 hover:text-primary transition-all border border-primary/20"
                             onClick={handleAutoSettle}
                             disabled={autoSettle.isPending}
                         >
                             <Zap className="h-4 w-4 mr-2" />
                             Smart Auto-Settle
                         </Button>
-                        <Button variant="outline" size="sm" onClick={handleExportCSV} className="rounded-2xl h-11 px-6 font-black text-[10px] uppercase tracking-widest border-slate-200 hover:bg-slate-50 shadow-sm active:scale-95 transition-all">
-                            <Download className="h-4 w-4 mr-2 text-blue-600" />
+                        <Button variant="outline" size="sm" onClick={handleExportCSV} className="rounded-2xl h-11 px-6 font-black text-[10px] uppercase tracking-widest border-border hover:bg-muted/60 shadow-sm active:scale-95 transition-all">
+                            <Download className="h-4 w-4 mr-2 text-primary" />
                             Export
                         </Button>
                         {user.role === 'supervisor' && (
-                            <Button className="bg-slate-900 hover:bg-slate-800 text-white font-black h-11 px-6 rounded-2xl shadow-lg active:scale-95 transition-all text-[10px] uppercase tracking-widest" onClick={() => setIsAddModalOpen(true)}>
+                            <Button className="bg-primary hover:bg-primary/90 text-primary-foreground font-black h-11 px-6 rounded-2xl shadow-glow-sm active:scale-95 transition-all text-[10px] uppercase tracking-widest" onClick={() => setIsAddModalOpen(true)}>
                                 <Plus className="h-4 w-4 mr-2" />
                                 New Payment
                             </Button>
                         )}
-                    </div>
-                </div>
+                        </>
+                    }
+                />
 
                 {/* Summary Cards */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6 animate-slide-up">

@@ -6,7 +6,10 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+import { AppLayout } from '@/layouts/AppLayout';
+import { PageHeader } from '@/features/shared/components/PageHeader';
 import { useAuth } from '@/features/auth/hooks/useAuth';
+import { getISTDateString } from '@/features/shared/utils/utils';
 
 const OcrScanner = () => {
   const { authFetch } = useAuth();
@@ -124,11 +127,37 @@ const OcrScanner = () => {
       setImagePreview(reader.result);
       processImageFile(file);
     };
+    reader.onerror = () => {
+      toast.error('Failed to read the selected image file.');
+    };
     reader.readAsDataURL(file);
   };
 
   // Camera integration (HTML5 MediaDevices)
+  const streamRef = useRef(null);
+  const previewObjectUrlRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach(track => track.stop());
+        streamRef.current = null;
+      }
+      if (previewObjectUrlRef.current) {
+        URL.revokeObjectURL(previewObjectUrlRef.current);
+        previewObjectUrlRef.current = null;
+      }
+    };
+  }, []);
+
   const startCamera = async () => {
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current);
+      previewObjectUrlRef.current = null;
+    }
     setImagePreview(null);
     setSelectedFile(null);
     setIsCameraActive(true);
@@ -136,6 +165,11 @@ const OcrScanner = () => {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      streamRef.current = stream;
       setCameraStream(stream);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -149,6 +183,10 @@ const OcrScanner = () => {
   };
 
   const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+    }
     if (cameraStream) {
       cameraStream.getTracks().forEach(track => track.stop());
       setCameraStream(null);
@@ -170,9 +208,14 @@ const OcrScanner = () => {
     
     canvas.toBlob((blob) => {
       if (!blob) return;
+      if (previewObjectUrlRef.current) {
+        URL.revokeObjectURL(previewObjectUrlRef.current);
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      previewObjectUrlRef.current = objectUrl;
       const file = new File([blob], 'camera-capture.jpg', { type: 'image/jpeg' });
       setSelectedFile(file);
-      setImagePreview(URL.createObjectURL(blob));
+      setImagePreview(objectUrl);
       stopCamera();
       processImageFile(file);
     }, 'image/jpeg', 0.95);
@@ -232,9 +275,9 @@ const OcrScanner = () => {
   };
 
   const handleEditEntry = (index, field, value) => {
-    const updated = [...scannedData];
-    updated[index][field] = value;
-    setScannedData(updated);
+    setScannedData((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item))
+    );
   };
 
   const handleRejectEntry = (index) => {
@@ -253,18 +296,30 @@ const OcrScanner = () => {
 
   const handleSaveAll = async () => {
     if (scannedData.length === 0) return;
+
+    const matchedEntries = scannedData.filter((entry) => Boolean(entry.labourer_id));
+    const unmatchedEntries = scannedData.filter((entry) => !entry.labourer_id);
+
+    if (matchedEntries.length === 0) {
+      toast.warning('No rows are linked to a registered labourer yet. Match at least one worker before saving.');
+      return;
+    }
+
     setIsSaving(true);
-    
+
     try {
       const payload = {
-        entries: scannedData.map(entry => ({
-          labourer_id: entry.labourer_id,
-          date: entry.date || new Date().toISOString().split('T')[0],
-          meters: Number(entry.meters || 0),
-          work_done: Number(entry.meters || 0),
-          task_type: entry.taskType || 'Unspecified Work',
-          payment: Number(entry.payment || 0)
-        }))
+        entries: matchedEntries.map((entry) => {
+          const parsedAmount = Number(entry.payment);
+          return {
+            labourer_id: entry.labourer_id,
+            date: entry.date || getISTDateString(),
+            meters: Number(entry.meters || 0),
+            work_done: Number(entry.meters || 0),
+            task_type: entry.taskType || 'Unspecified Work',
+            ...(Number.isFinite(parsedAmount) && parsedAmount > 0 ? { amount: parsedAmount } : {})
+          };
+        })
       };
 
       const response = await authFetch('/api/work/bulk', {
@@ -274,19 +329,26 @@ const OcrScanner = () => {
       });
 
       if (response.ok) {
-        toast.success('All extracted records saved to database successfully!');
-        setScannedData([]);
-        setImagePreview(null);
-        setSelectedFile(null);
-        setConfidenceScore(null);
-        setRawOcrText('');
-        setPerformanceMetrics(null);
-        setImageMetadata(null);
+        if (unmatchedEntries.length > 0) {
+          setScannedData(unmatchedEntries);
+          toast.warning(
+            `Saved ${matchedEntries.length} matched record(s). ${unmatchedEntries.length} unmatched row(s) kept on screen for manual review.`
+          );
+        } else {
+          toast.success(`Saved all ${matchedEntries.length} extracted record(s) successfully!`);
+          setScannedData([]);
+          setImagePreview(null);
+          setSelectedFile(null);
+          setConfidenceScore(null);
+          setRawOcrText('');
+          setPerformanceMetrics(null);
+          setImageMetadata(null);
+        }
       } else {
-        const errorData = await response.json();
+        const errorData = await response.json().catch(() => ({}));
         toast.error(errorData.error || 'Failed to save entries to the database.');
       }
-    } catch (error) {
+    } catch {
       toast.error('Database connection error. Try saving again.');
     } finally {
       setIsSaving(false);
@@ -303,26 +365,20 @@ const OcrScanner = () => {
   const confidenceStyle = confidenceScore !== null ? getConfidenceColor(confidenceScore) : null;
 
   return (
-    <motion.div 
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="p-4 md:p-6 max-w-6xl mx-auto space-y-5 text-slate-800"
-    >
-      {/* Premium SaaS Page Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center bg-white p-4 rounded-xl border border-slate-100 shadow-sm gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">SaaS Multi-threaded OCR Suite</h1>
-            <span className="px-2 py-0.5 text-xs bg-indigo-50 text-indigo-700 font-medium rounded-full border border-indigo-100 flex items-center gap-1">
-              <Zap className="w-3 h-3 text-indigo-500 fill-indigo-200" />
-              Event-Loop Isolated
-            </span>
-          </div>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Local Sharp image enhancements & local Tesseract processing operating on independent CPU worker threads.
-          </p>
-        </div>
-      </div>
+    <AppLayout>
+      <motion.div
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="space-y-6 pb-12 text-foreground"
+      >
+        <PageHeader
+          eyebrow="Event-Loop Isolated"
+          eyebrowIcon={Zap}
+          title="Diary OCR"
+          accent="Scanner"
+          description="Local image enhancement & Tesseract OCR running on isolated worker threads."
+          descriptionIcon={Sparkles}
+        />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         
@@ -331,7 +387,7 @@ const OcrScanner = () => {
           <div className="bg-white rounded-xl shadow-sm border border-slate-100 p-5 flex flex-col flex-grow min-h-[500px]">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-md font-semibold text-slate-900 flex items-center gap-2">
-                <Camera className="w-4 h-4 text-indigo-500" />
+                <Camera className="w-4 h-4 text-primary" />
                 Capture Diary
               </h2>
               <div className="flex gap-2">
@@ -345,7 +401,7 @@ const OcrScanner = () => {
                 ) : (
                   <button 
                     onClick={startCamera}
-                    className="px-2.5 py-1 text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium rounded-lg border border-indigo-100/50 flex items-center gap-1 transition"
+                    className="px-2.5 py-1 text-xs bg-primary/10 hover:bg-primary/20 text-primary font-medium rounded-lg border border-primary/20 flex items-center gap-1 transition"
                   >
                     <Camera className="w-3.5 h-3.5" /> Live Camera
                   </button>
@@ -362,7 +418,7 @@ const OcrScanner = () => {
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
-                className={`absolute inset-0 z-10 flex flex-col items-center justify-center bg-indigo-50/90 text-indigo-700 backdrop-blur-sm transition-opacity duration-200 ${isDragging ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+                className={`absolute inset-0 z-10 flex flex-col items-center justify-center bg-primary/10 text-primary backdrop-blur-sm transition-opacity duration-200 ${isDragging ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
               >
                 <Upload className="w-10 h-10 animate-bounce mb-2" />
                 <p className="font-semibold">Drop the Image Here</p>
@@ -401,7 +457,7 @@ const OcrScanner = () => {
                       initial={{ top: '0%' }}
                       animate={{ top: ['0%', '100%', '0%'] }}
                       transition={{ repeat: Infinity, duration: 2.2, ease: "linear" }}
-                      className="absolute left-0 right-0 h-1 bg-gradient-to-r from-transparent via-indigo-500 to-transparent shadow-[0_0_10px_rgba(99,102,241,0.8)] z-20"
+                      className="absolute left-0 right-0 h-1 bg-gradient-to-r from-transparent via-primary to-transparent shadow-[0_0_10px_rgba(99,102,241,0.8)] z-20"
                     />
                   )}
                   
@@ -427,7 +483,7 @@ const OcrScanner = () => {
                   onClick={() => fileInputRef.current?.click()}
                   onDragOver={handleDragOver}
                 >
-                  <div className="p-3 bg-indigo-50 text-indigo-500 rounded-2xl mb-3 border border-indigo-100">
+                  <div className="p-3 bg-primary/10 text-primary rounded-2xl mb-3 border border-primary/20">
                     <Upload className="w-6 h-6" />
                   </div>
                   <h3 className="font-semibold text-slate-800 text-sm">Upload Diary Image</h3>
@@ -466,13 +522,13 @@ const OcrScanner = () => {
                 <div className="flex bg-slate-100 p-0.5 rounded-lg text-xs self-start sm:self-auto border border-slate-200">
                   <button 
                     onClick={() => setActiveTab('structured')}
-                    className={`px-3 py-1 rounded-md font-medium transition ${activeTab === 'structured' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
+                    className={`px-3 py-1 rounded-md font-medium transition ${activeTab === 'structured' ? 'bg-white text-primary shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
                   >
                     Structured Entries ({scannedData.length})
                   </button>
                   <button 
                     onClick={() => setActiveTab('raw')}
-                    className={`px-3 py-1 rounded-md font-medium transition ${activeTab === 'raw' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
+                    className={`px-3 py-1 rounded-md font-medium transition ${activeTab === 'raw' ? 'bg-white text-primary shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
                   >
                     Raw Text
                   </button>
@@ -493,7 +549,7 @@ const OcrScanner = () => {
                         initial={{ height: 0 }}
                         animate={{ height: `${(scanStep / (steps.length - 1)) * 100}%` }}
                         transition={{ duration: 0.5 }}
-                        className="h-full w-full bg-indigo-500"
+                        className="h-full w-full bg-primary"
                       />
                     </div>
 
@@ -513,7 +569,7 @@ const OcrScanner = () => {
                           {/* Step Badge */}
                           <div className={`w-10 h-10 rounded-full border flex items-center justify-center shrink-0 transition-all duration-300 ${
                             isCompleted ? 'bg-emerald-50 border-emerald-200 text-emerald-600' :
-                            isActive ? 'bg-indigo-600 border-indigo-600 text-white shadow-md shadow-indigo-100 scale-105' :
+                            isActive ? 'bg-primary border-primary text-white shadow-md shadow-primary/10 scale-105' :
                             'bg-white border-slate-200 text-slate-400'
                           }`}>
                             {isCompleted ? (
@@ -527,7 +583,7 @@ const OcrScanner = () => {
 
                           {/* Step Content */}
                           <div className="text-left">
-                            <h4 className={`text-sm font-semibold transition ${isActive ? 'text-indigo-900' : isCompleted ? 'text-slate-700' : 'text-slate-400'}`}>
+                            <h4 className={`text-sm font-semibold transition ${isActive ? 'text-primary' : isCompleted ? 'text-slate-700' : 'text-slate-400'}`}>
                               {step.label}
                             </h4>
                             <p className="text-xs text-slate-400 mt-0.5 leading-snug">
@@ -610,12 +666,12 @@ const OcrScanner = () => {
                                   </div>
                                   <div className="col-span-2 pt-1 border-t border-slate-200/20 font-semibold text-slate-700">
                                     <span className="font-semibold text-slate-500 text-[9px] uppercase tracking-wider block">Parser Extraction Mode</span>
-                                    <span className={isAiParsed ? "text-indigo-600 flex items-center gap-1 mt-0.5" : "text-emerald-600 flex items-center gap-1 mt-0.5"}>
-                                      {isAiParsed ? <Sparkles className="w-3 h-3 text-indigo-500" /> : <Cpu className="w-3 h-3 text-emerald-500" />}
+                                    <span className={isAiParsed ? "text-primary flex items-center gap-1 mt-0.5" : "text-emerald-600 flex items-center gap-1 mt-0.5"}>
+                                      {isAiParsed ? <Sparkles className="w-3 h-3 text-primary" /> : <Cpu className="w-3 h-3 text-emerald-500" />}
                                       {isAiParsed ? 'AI Structured Layer (Gemini)' : 'Offline Local Rules Engine (Fuzzy + Regex)'}
                                     </span>
                                   </div>
-                                  <div className="col-span-2 pt-1 border-t border-slate-200/20 flex items-center gap-1 font-semibold text-indigo-700">
+                                  <div className="col-span-2 pt-1 border-t border-slate-200/20 flex items-center gap-1 font-semibold text-primary">
                                     <Clock className="w-3 h-3 shrink-0" /> Total Thread Sync: {performanceMetrics.totalServiceDuration}ms (Main thread isolated)
                                   </div>
                                 </motion.div>
@@ -664,7 +720,7 @@ const OcrScanner = () => {
                                     type="text" 
                                     value={entry.labourerName || ''} 
                                     onChange={(e) => handleEditEntry(idx, 'labourerName', e.target.value)}
-                                    className="font-medium bg-transparent border-b border-transparent hover:border-slate-300 focus:border-indigo-500 focus:bg-white px-1 outline-none text-sm w-36 text-slate-800"
+                                    className="font-medium bg-transparent border-b border-transparent hover:border-slate-300 focus:border-primary focus:bg-white px-1 outline-none text-sm w-36 text-slate-800"
                                     placeholder="Labourer Name"
                                   />
                                 </div>
@@ -673,7 +729,7 @@ const OcrScanner = () => {
                                     type="date" 
                                     value={entry.date || ''} 
                                     onChange={(e) => handleEditEntry(idx, 'date', e.target.value)}
-                                    className="text-xs bg-transparent border border-transparent hover:border-slate-300 focus:border-indigo-500 focus:bg-white px-1.5 py-0.5 rounded outline-none text-slate-500 font-medium"
+                                    className="text-xs bg-transparent border border-transparent hover:border-slate-300 focus:border-primary focus:bg-white px-1.5 py-0.5 rounded outline-none text-slate-500 font-medium"
                                   />
                                   <button
                                     onClick={() => handleRejectEntry(idx)}
@@ -693,7 +749,7 @@ const OcrScanner = () => {
                                     type="text" 
                                     value={entry.taskType || ''} 
                                     onChange={(e) => handleEditEntry(idx, 'taskType', e.target.value)}
-                                    className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-xs outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100 text-slate-700"
+                                    className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-xs outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 text-slate-700"
                                   />
                                 </div>
                                 <div>
@@ -702,7 +758,7 @@ const OcrScanner = () => {
                                     type="number" 
                                     value={entry.meters || 0} 
                                     onChange={(e) => handleEditEntry(idx, 'meters', e.target.value)}
-                                    className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-xs outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100 text-slate-700"
+                                    className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-xs outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 text-slate-700"
                                   />
                                 </div>
                                 <div>
@@ -711,7 +767,7 @@ const OcrScanner = () => {
                                     type="number" 
                                     value={entry.payment || 0} 
                                     onChange={(e) => handleEditEntry(idx, 'payment', e.target.value)}
-                                    className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-xs outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100 text-slate-700"
+                                    className="w-full bg-white border border-slate-200 rounded-md px-2 py-1 text-xs outline-none focus:border-primary focus:ring-1 focus:ring-primary/20 text-slate-700"
                                   />
                                 </div>
                               </div>
@@ -720,7 +776,7 @@ const OcrScanner = () => {
                         </AnimatePresence>
                       ) : (
                         <div className="h-full flex flex-col items-center justify-center text-slate-400 py-10 text-center">
-                          <Info className="w-8 h-8 opacity-25 mb-2 text-indigo-500" />
+                          <Info className="w-8 h-8 opacity-25 mb-2 text-primary" />
                           <p className="text-sm font-semibold">No structured entries parsed.</p>
                           <p className="text-xs text-slate-400 max-w-[280px] mt-0.5">
                             AI parsing skipped. Click raw text tab to copy and record information manually.
@@ -767,7 +823,7 @@ const OcrScanner = () => {
                     <button 
                       onClick={handleSaveAll}
                       disabled={scannedData.length === 0 || isSaving}
-                      className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold disabled:opacity-50 flex items-center gap-1.5 shadow-sm transition"
+                      className="px-5 py-2 bg-primary hover:bg-primary/90 text-white rounded-lg text-xs font-semibold disabled:opacity-50 flex items-center gap-1.5 shadow-sm transition"
                     >
                       {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                       Save {scannedData.length} Entries
@@ -796,7 +852,8 @@ const OcrScanner = () => {
         </div>
 
       </div>
-    </motion.div>
+      </motion.div>
+    </AppLayout>
   );
 };
 

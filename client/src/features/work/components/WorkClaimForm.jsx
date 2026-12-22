@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useSubmitWorkClaim, useTodayClaim, uploadWorkEvidence } from "@/features/work/hooks/useWorkClaims";
 import { Camera, MapPin, Ruler, Upload, CheckCircle, Loader2, AlertTriangle } from "lucide-react";
-import { cn } from "@/features/shared/utils/utils";
+import { cn, getISTDateString } from "@/features/shared/utils/utils";
 
 export const WorkClaimForm = ({ labourerId, userId }) => {
     const { t } = useTranslation();
@@ -22,7 +22,7 @@ export const WorkClaimForm = ({ labourerId, userId }) => {
     const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
     const [isGettingLocation, setIsGettingLocation] = useState(false);
 
-    const today = new Date().toISOString().split("T")[0];
+    const today = getISTDateString();
     const { data: todayClaim, isLoading: claimLoading } = useTodayClaim(labourerId);
     const submitClaim = useSubmitWorkClaim();
 

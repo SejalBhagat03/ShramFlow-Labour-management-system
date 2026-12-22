@@ -46,6 +46,7 @@ const WorkDisputes = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedDispute, setSelectedDispute] = useState(null);
     const [resolveDialogOpen, setResolveDialogOpen] = useState(false);
+    const [detailsDialogOpen, setDetailsDialogOpen] = useState(false);
     const [resolutionNotes, setResolutionNotes] = useState('');
     const [finalMeters, setFinalMeters] = useState('');
     const [resolutionStatus, setResolutionStatus] = useState('resolved');
@@ -65,7 +66,7 @@ const WorkDisputes = () => {
     });
 
     const resolveDispute = useMutation({
-        mutationFn: async ({ id, status, notes }) => {
+        mutationFn: async ({ id, status, notes, workEntryId, adjustedMeters }) => {
             const { error } = await supabase
                 .from('work_acknowledgments')
                 .update({
@@ -76,6 +77,18 @@ const WorkDisputes = () => {
                 .eq('id', id);
 
             if (error) throw error;
+
+            if (workEntryId && adjustedMeters !== '' && adjustedMeters !== undefined) {
+                const parsed = Number(adjustedMeters);
+                if (!Number.isFinite(parsed) || parsed < 0) {
+                    throw new Error('Final meters must be a non-negative number');
+                }
+                const { error: workError } = await supabase
+                    .from('work_entries')
+                    .update({ meters: parsed })
+                    .eq('id', workEntryId);
+                if (workError) throw workError;
+            }
         },
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: ['work_disputes'] });
@@ -100,13 +113,20 @@ const WorkDisputes = () => {
         resolveDispute.mutate({
             id: selectedDispute.id,
             status: resolutionStatus,
-            notes: resolutionNotes
+            notes: resolutionNotes,
+            workEntryId: selectedDispute.daily_work?.id,
+            adjustedMeters: finalMeters
         });
     };
 
     const filteredDisputes = disputes.filter(dispute =>
-        dispute.labourers?.name.toLowerCase().includes(searchTerm.toLowerCase())
+        (dispute.labourers?.name || '').toLowerCase().includes(searchTerm.toLowerCase())
     );
+
+    const openDetailsDialog = (dispute) => {
+        setSelectedDispute(dispute);
+        setDetailsDialogOpen(true);
+    };
 
     const openResolveDialog = (dispute) => {
         setSelectedDispute(dispute);
@@ -120,10 +140,10 @@ const WorkDisputes = () => {
             <div className="space-y-8">
                 {/* Header */}
                 <div>
-                    <h1 className="text-2xl font-bold text-foreground tracking-tight flex items-center gap-2">
+                    <h1 className="page-title flex items-center gap-2">
                         {t("workDisputes")}
                     </h1>
-                    <p className="text-sm text-muted-foreground mt-1">
+                    <p className="page-subtitle">
                         {t("workDisputesDesc")} • Resolving issues fairly.
                     </p>
                 </div>
@@ -191,13 +211,68 @@ const WorkDisputes = () => {
                                 </div>
 
                                 <div className="p-6 shrink-0 flex gap-2 justify-end bg-muted/20 md:bg-transparent">
-                                    <Button variant="outline" className="rounded-xl font-bold h-10 px-6">Details</Button>
+                                    <Button variant="outline" className="rounded-xl font-bold h-10 px-6" onClick={() => openDetailsDialog(dispute)}>Details</Button>
                                     <Button className="rounded-xl font-bold h-10 px-6" onClick={() => openResolveDialog(dispute)}>{t("resolve")}</Button>
                                 </div>
                             </div>
                         ))
                     )}
                 </div>
+
+                <Dialog open={detailsDialogOpen} onOpenChange={setDetailsDialogOpen}>
+                    <DialogContent className="sm:max-w-md rounded-2xl border-none p-0 overflow-hidden shadow-2xl">
+                        <div className="p-6 border-b border-border">
+                            <DialogTitle className="text-xl font-bold">Dispute Details</DialogTitle>
+                            <DialogDescription className="text-xs font-medium text-muted-foreground mt-1">
+                                Review the complete context before resolving.
+                            </DialogDescription>
+                        </div>
+                        {selectedDispute && (
+                            <div className="p-6 space-y-4 text-sm">
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div className="p-3 rounded-xl bg-muted/40">
+                                        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Labourer</p>
+                                        <p className="font-semibold mt-1">{selectedDispute.labourers?.name || 'Unknown'}</p>
+                                    </div>
+                                    <div className="p-3 rounded-xl bg-muted/40">
+                                        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Date</p>
+                                        <p className="font-semibold mt-1">
+                                            {selectedDispute.daily_work?.date
+                                                ? new Date(selectedDispute.daily_work.date).toLocaleDateString()
+                                                : 'N/A'}
+                                        </p>
+                                    </div>
+                                    <div className="p-3 rounded-xl bg-muted/40">
+                                        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Recorded Meters</p>
+                                        <p className="font-semibold mt-1">{selectedDispute.daily_work?.meters ?? 'N/A'}m</p>
+                                    </div>
+                                    <div className="p-3 rounded-xl bg-muted/40">
+                                        <p className="text-[10px] font-bold uppercase tracking-widest text-muted-foreground">Amount</p>
+                                        <p className="font-semibold mt-1">₹{Number(selectedDispute.daily_work?.amount || 0).toLocaleString()}</p>
+                                    </div>
+                                </div>
+                                <div className="p-4 rounded-xl bg-red-50/50 border border-red-100">
+                                    <p className="text-[10px] font-bold uppercase tracking-widest text-red-600 mb-1">Dispute Reason</p>
+                                    <p className="text-foreground italic">
+                                        &ldquo;{selectedDispute.dispute_reason || selectedDispute.notes || 'No reason provided.'}&rdquo;
+                                    </p>
+                                </div>
+                                <DialogFooter className="gap-2 pt-2">
+                                    <Button variant="outline" className="rounded-xl" onClick={() => setDetailsDialogOpen(false)}>Close</Button>
+                                    <Button
+                                        className="rounded-xl"
+                                        onClick={() => {
+                                            setDetailsDialogOpen(false);
+                                            openResolveDialog(selectedDispute);
+                                        }}
+                                    >
+                                        {t("resolve")}
+                                    </Button>
+                                </DialogFooter>
+                            </div>
+                        )}
+                    </DialogContent>
+                </Dialog>
 
                 <Dialog open={resolveDialogOpen} onOpenChange={setResolveDialogOpen}>
                     <DialogContent className="sm:max-w-md rounded-2xl border-none p-0 overflow-hidden shadow-2xl">

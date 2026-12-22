@@ -8,11 +8,49 @@ export const pdfService = {
      * @param {Object} data 
      */
     async generateLedgerPDF(data) {
-        // Dynamic import to reduce initial bundle size
-        const { jsPDF } = await import('jspdf');
-        await import('jspdf-autotable');
+        // Dynamic import to reduce initial bundle size (jspdf-autotable v5 named export)
+        const [{ jsPDF }, { autoTable }] = await Promise.all([
+            import('jspdf'),
+            import('jspdf-autotable')
+        ]);
 
-        const { name, name_hindi, phone, totalEarned, totalPaid, balance, entries, payments } = data;
+        const {
+            name,
+            name_hindi,
+            phone,
+            totalEarned = 0,
+            totalPaid = 0,
+            balance = 0,
+            entries: rawEntries,
+            payments: rawPayments,
+            transactions = []
+        } = data;
+
+        // Server getLabourLedger returns unified `transactions` (CREDIT/DEBIT); derive tables if absent
+        const entries = Array.isArray(rawEntries)
+            ? rawEntries
+            : transactions
+                .filter((tx) => tx.transaction_type === 'CREDIT')
+                .map((tx) => ({
+                    date: tx.created_at ? String(tx.created_at).slice(0, 10) : '-',
+                    task_type: tx.description || tx.category || 'Work Credit',
+                    meters: tx.meters || tx.hours || '-',
+                    amount: Number(tx.amount || 0),
+                    status: tx.category || 'CREDITED'
+                }));
+
+        const payments = Array.isArray(rawPayments)
+            ? rawPayments
+            : transactions
+                .filter((tx) => tx.transaction_type !== 'CREDIT')
+                .map((tx) => ({
+                    transaction_date: tx.created_at ? String(tx.created_at).slice(0, 10) : '-',
+                    payment_type: tx.category || 'PAYMENT',
+                    method: tx.method || '-',
+                    amount: Number(tx.amount || 0),
+                    notes: tx.description || '-'
+                }));
+
         const doc = new jsPDF();
 
         // 1. Header Section
@@ -59,14 +97,14 @@ export const pdfService = {
         doc.text('Work History (Approved)', 14, 105);
 
         const workTableData = entries.map(entry => [
-            entry.date,
-            entry.task_type,
+            entry.date || '-',
+            entry.task_type || '-',
             `${entry.meters || entry.hours || 0}`,
-            `Rs. ${entry.amount.toLocaleString()}`,
-            entry.status.toUpperCase()
+            `Rs. ${Number(entry.amount || 0).toLocaleString()}`,
+            String(entry.status || '-').toUpperCase()
         ]);
 
-        doc.autoTable({
+        autoTable(doc, {
             startY: 110,
             head: [['Date', 'Task Type', 'Quantity', 'Amount', 'Status']],
             body: workTableData,
@@ -76,21 +114,21 @@ export const pdfService = {
         });
 
         // 5. Payment, Advance & Deduction History Table
-        const finalY = doc.lastAutoTable.finalY + 15;
+        const finalY = (doc.lastAutoTable?.finalY || 130) + 15;
         doc.text('Transactions (Payments & Deductions)', 14, finalY);
 
         const paymentTableData = payments.map(p => {
             const isDeduction = p.payment_type === 'deduction';
             return [
-                p.transaction_date || p.date,
-                p.payment_type ? p.payment_type.toUpperCase() : 'PAYMENT',
-                p.method ? p.method.toUpperCase() : '-',
-                isDeduction ? `- Rs. ${p.amount.toLocaleString()}` : `Rs. ${p.amount.toLocaleString()}`,
+                p.transaction_date || p.date || '-',
+                p.payment_type ? String(p.payment_type).toUpperCase() : 'PAYMENT',
+                p.method ? String(p.method).toUpperCase() : '-',
+                isDeduction ? `- Rs. ${Number(p.amount || 0).toLocaleString()}` : `Rs. ${Number(p.amount || 0).toLocaleString()}`,
                 p.deduction_reason || p.notes || '-'
             ];
         });
 
-        doc.autoTable({
+        autoTable(doc, {
             startY: finalY + 5,
             head: [['Date', 'Type', 'Method', 'Amount', 'Notes']],
             body: paymentTableData,

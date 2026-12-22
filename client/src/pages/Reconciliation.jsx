@@ -7,7 +7,11 @@ import {
   X,
   AlertOctagon,
   Loader2,
+  Sparkles,
 } from 'lucide-react';
+import { AppLayout } from '@/layouts/AppLayout';
+import { PageHeader } from '@/features/shared/components/PageHeader';
+import { Button } from '@/components/ui/button';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { toast } from 'sonner';
 
@@ -20,11 +24,13 @@ const Reconciliation = () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/reconciliation/report');
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setClaims(data.results || []);
+      } else {
+        toast.error(data.error || 'Could not load reconciliation report');
       }
-    } catch (error) {
+    } catch {
       toast.error('Could not load reconciliation report');
     } finally {
       setLoading(false);
@@ -42,15 +48,15 @@ const Reconciliation = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ adjustedAmount, trustScore, flag }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (data.success) {
+      if (res.ok && data.success) {
         toast.success('Adjustment applied and approved!');
-        setClaims(claims.filter((c) => c.id !== id));
+        setClaims((prev) => prev.filter((c) => c.id !== id));
       } else {
         toast.error(data.error || 'Failed to apply adjustment');
       }
-    } catch (err) {
+    } catch {
       toast.error('Network error while applying adjustment');
     }
   };
@@ -65,137 +71,150 @@ const Reconciliation = () => {
           rejected_reason: 'Rejected during AI reconciliation',
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
-      if (data.id) {
+      if (res.ok && data.id) {
         toast.success('Claim rejected');
-        setClaims(claims.filter((c) => c.id !== id));
+        setClaims((prev) => prev.filter((c) => c.id !== id));
+      } else {
+        toast.error(data.error || 'Failed to reject claim');
       }
-    } catch (err) {
+    } catch {
       toast.error('Failed to reject claim');
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center h-96">
-        <Loader2 className="w-10 h-10 animate-spin text-indigo-500 mb-4" />
-        <p className="text-gray-500">Running AI Reconciliation Engine...</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="p-4 md:p-8 max-w-7xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-800">AI Trust & Reconciliation</h1>
-        <p className="text-gray-500">Review labour claims, trust scores, and AI adjustments.</p>
-      </div>
+    <AppLayout>
+      <div className="space-y-8 animate-fade-in pb-12">
+        <PageHeader
+          eyebrow="Trust Intelligence"
+          eyebrowIcon={Sparkles}
+          title="AI Trust &"
+          accent="Reconciliation"
+          description="Review labour claims, trust scores, and AI adjustments."
+          descriptionIcon={ShieldCheck}
+        />
 
-      {claims.length === 0 ? (
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-12 text-center">
-          <ShieldCheck className="w-16 h-16 text-green-400 mx-auto mb-4" />
-          <h2 className="text-xl font-semibold text-gray-800">All Clear!</h2>
-          <p className="text-gray-500 mt-2">There are no pending claims to reconcile.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {claims.map((claim) => {
-            const isSuspicious = claim.reconciliation?.trustScore < 70;
-            const hasAdjustment =
-              claim.reconciliation?.adjustedAmount < (claim.meters || claim.work_done);
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-24">
+            <Loader2 className="w-10 h-10 animate-spin text-primary mb-4" />
+            <p className="text-sm font-medium text-muted-foreground">
+              Running AI Reconciliation Engine...
+            </p>
+          </div>
+        ) : claims.length === 0 ? (
+          <div className="glass-strong rounded-3xl border border-border/60 p-12 text-center shadow-soft">
+            <ShieldCheck className="w-16 h-16 text-primary mx-auto mb-4" />
+            <h2 className="text-xl font-bold text-foreground">All Clear!</h2>
+            <p className="text-sm text-muted-foreground mt-2">
+              There are no pending claims to reconcile.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {claims.map((claim) => {
+              const isSuspicious = claim.reconciliation?.trustScore < 70;
+              const hasAdjustment =
+                claim.reconciliation?.adjustedAmount < (claim.meters || claim.work_done);
 
-            return (
-              <div
-                key={claim.id}
-                className={`bg-white rounded-xl shadow-sm border overflow-hidden ${
-                  isSuspicious ? 'border-red-200 shadow-red-50' : 'border-gray-100'
-                }`}
-              >
+              return (
                 <div
-                  className={`p-4 border-b flex justify-between items-center ${isSuspicious ? 'bg-red-50/50' : 'bg-gray-50'}`}
+                  key={claim.id}
+                  className={`bg-card rounded-2xl shadow-soft border overflow-hidden ${
+                    isSuspicious ? 'border-destructive/30' : 'border-border'
+                  }`}
                 >
-                  <div className="flex items-center gap-2">
-                    {isSuspicious ? (
-                      <ShieldAlert className="w-5 h-5 text-red-500" />
-                    ) : (
-                      <ShieldCheck className="w-5 h-5 text-green-500" />
-                    )}
-                    <span className="font-semibold text-gray-800">
-                      Trust Score: {claim.reconciliation?.trustScore || 100}
-                    </span>
-                  </div>
-                  <span className="text-sm font-medium text-gray-500">{claim.date}</span>
-                </div>
-
-                <div className="p-5 space-y-4">
-                  <div>
-                    <h3 className="font-medium text-gray-900">
-                      {claim.labourers?.name || 'Unknown Labourer'}
-                    </h3>
-                    <p className="text-sm text-gray-500">
-                      {claim.projects?.name || 'General Task'} • {claim.task_type}
-                    </p>
+                  <div
+                    className={`p-4 border-b flex justify-between items-center ${
+                      isSuspicious
+                        ? 'bg-destructive/5 border-destructive/20'
+                        : 'bg-muted/40 border-border'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {isSuspicious ? (
+                        <ShieldAlert className="w-5 h-5 text-destructive" />
+                      ) : (
+                        <ShieldCheck className="w-5 h-5 text-primary" />
+                      )}
+                      <span className="font-semibold text-sm text-foreground">
+                        Trust Score: {claim.reconciliation?.trustScore ?? 100}
+                      </span>
+                    </div>
+                    <span className="text-xs font-medium text-muted-foreground">{claim.date}</span>
                   </div>
 
-                  <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                  <div className="p-5 space-y-4">
                     <div>
-                      <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">Claimed</p>
-                      <p className="font-semibold text-gray-900">
-                        {claim.meters || claim.work_done} m
+                      <h3 className="font-bold text-foreground">
+                        {claim.labourers?.name || 'Unknown Labourer'}
+                      </h3>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        {claim.projects?.name || 'General Task'} • {claim.task_type}
                       </p>
                     </div>
-                    {hasAdjustment && (
-                      <>
-                        <TrendingDown className="w-5 h-5 text-red-400" />
-                        <div className="text-right">
-                          <p className="text-xs text-indigo-500 uppercase tracking-wider mb-1">
-                            AI Suggestion
-                          </p>
-                          <p className="font-bold text-indigo-600">
-                            {Math.round(claim.reconciliation.adjustedAmount)} m
-                          </p>
-                        </div>
-                      </>
-                    )}
-                  </div>
 
-                  {claim.reconciliation?.flag && (
-                    <div className="flex items-start gap-2 text-sm text-red-600 bg-red-50 p-3 rounded-lg">
-                      <AlertOctagon className="w-4 h-4 mt-0.5 shrink-0" />
-                      <p>{claim.reconciliation.flag}</p>
+                    <div className="flex items-center justify-between p-3 bg-muted/40 rounded-xl border border-border/60">
+                      <div>
+                        <p className="section-label mb-1">Claimed</p>
+                        <p className="font-bold text-foreground">
+                          {claim.meters || claim.work_done} m
+                        </p>
+                      </div>
+                      {hasAdjustment && (
+                        <>
+                          <TrendingDown className="w-5 h-5 text-destructive" />
+                          <div className="text-right">
+                            <p className="text-[10px] font-black text-primary uppercase tracking-widest mb-1">
+                              AI Suggestion
+                            </p>
+                            <p className="font-bold text-primary">
+                              {Math.round(claim.reconciliation.adjustedAmount)} m
+                            </p>
+                          </div>
+                        </>
+                      )}
                     </div>
-                  )}
 
-                  <div className="pt-2 flex gap-3">
-                    <button
-                      onClick={() => handleReject(claim.id)}
-                      className="flex-1 py-2 px-3 border border-red-200 text-red-600 rounded-lg font-medium hover:bg-red-50 transition flex justify-center items-center gap-1 text-sm"
-                    >
-                      <X className="w-4 h-4" /> Reject
-                    </button>
-                    <button
-                      onClick={() =>
-                        handleApply(
-                          claim.id,
-                          claim.reconciliation?.adjustedAmount || claim.meters || claim.work_done,
-                          claim.reconciliation?.trustScore,
-                          claim.reconciliation?.flag
-                        )
-                      }
-                      className="flex-[2] py-2 px-3 bg-indigo-600 text-white rounded-lg font-medium hover:bg-indigo-700 transition flex justify-center items-center gap-1 text-sm shadow-sm shadow-indigo-200"
-                    >
-                      <Check className="w-4 h-4" />{' '}
-                      {hasAdjustment ? 'Apply Fix & Approve' : 'Approve Claim'}
-                    </button>
+                    {claim.reconciliation?.flag && (
+                      <div className="flex items-start gap-2 text-xs text-destructive bg-destructive/10 border border-destructive/20 p-3 rounded-xl">
+                        <AlertOctagon className="w-4 h-4 mt-0.5 shrink-0" />
+                        <p>{claim.reconciliation.flag}</p>
+                      </div>
+                    )}
+
+                    <div className="pt-2 flex gap-3">
+                      <Button
+                        variant="outline"
+                        onClick={() => handleReject(claim.id)}
+                        className="flex-1 rounded-xl border-destructive/30 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <X className="w-4 h-4 mr-1" /> Reject
+                      </Button>
+                      <Button
+                        onClick={() =>
+                          handleApply(
+                            claim.id,
+                            claim.reconciliation?.adjustedAmount ?? claim.meters ?? claim.work_done,
+                            claim.reconciliation?.trustScore ?? 100,
+                            claim.reconciliation?.flag
+                          )
+                        }
+                        className="flex-[2] rounded-xl font-bold shadow-glow-sm"
+                      >
+                        <Check className="w-4 h-4 mr-1" />
+                        {hasAdjustment ? 'Apply Fix & Approve' : 'Approve Claim'}
+                      </Button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </AppLayout>
   );
 };
 

@@ -43,7 +43,7 @@ import { useEffect } from 'react';
 import { offlineSyncService } from '@/features/work/services/offlineSyncService';
 import { Briefcase } from 'lucide-react';
 
-const OfflineIndicator = () => {
+const SyncStatusBadge = () => {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [pendingCount, setPendingCount] = useState(0);
 
@@ -112,56 +112,68 @@ export const AppLayout = ({ children }) => {
     day: 'numeric',
   }).format(new Date());
 
-  const navGroups = [
-    {
-      title: 'MAIN',
-      items: [{ path: '/command-center', icon: Zap, label: 'Command Center' }],
-    },
-    {
-      title: 'OPERATIONS',
-      items: [
-        { path: '/projects', icon: Briefcase, label: 'Projects' },
-
-        { path: '/labourers', icon: Users, label: t('labourers') },
-        { path: '/work-entries', icon: ClipboardList, label: t('workEntries') },
-        { path: '/ocr-scanner', icon: Camera, label: 'OCR Scanner' },
-        { path: '/reconciliation', icon: ShieldCheck, label: 'Reconciliation' },
-        { path: '/daily-logs', icon: CalendarDays, label: t('dailyLogs') },
-        { path: '/work-disputes', icon: AlertTriangle, label: t('workDisputes') },
-      ],
-    },
-    {
-      title: 'FINANCE & REPORTS',
-      items: [
-        { path: '/payments', icon: CreditCard, label: t('payments') },
-        { path: '/reports', icon: BarChart3, label: t('reports') },
-        ...(user?.role === 'supervisor'
+  const isLabour = user?.role === 'labour';
+  const navGroups = isLabour
+    ? [
+        {
+          title: 'WORKER',
+          items: [
+            { path: '/labour-portal', icon: HardHat, label: 'Worker Portal' },
+            { path: '/labour-v2', icon: ClipboardList, label: 'Work Assignments' },
+            { path: '/daily-logs', icon: CalendarDays, label: t('dailyLogs') },
+          ],
+        },
+      ]
+    : [
+        {
+          title: 'MAIN',
+          items: [{ path: '/command-center', icon: Zap, label: 'Command Center' }],
+        },
+        {
+          title: 'OPERATIONS',
+          items: [
+            { path: '/projects', icon: Briefcase, label: 'Projects' },
+            { path: '/labourers', icon: Users, label: t('labourers') },
+            { path: '/work-entries', icon: ClipboardList, label: t('workEntries') },
+            { path: '/ocr-scanner', icon: Camera, label: 'OCR Scanner' },
+            { path: '/reconciliation', icon: ShieldCheck, label: 'Reconciliation' },
+            { path: '/daily-logs', icon: CalendarDays, label: t('dailyLogs') },
+            { path: '/work-disputes', icon: AlertTriangle, label: t('workDisputes') },
+          ],
+        },
+        {
+          title: 'FINANCE & REPORTS',
+          items: [
+            { path: '/payments', icon: CreditCard, label: t('payments') },
+            { path: '/reports', icon: BarChart3, label: t('reports') },
+            ...(user?.role === 'supervisor'
+              ? [
+                  { path: '/audit-logs', icon: History, label: 'Audit Logs' },
+                  { path: '/recycle-bin', icon: Trash2, label: 'Recycle Bin' },
+                ]
+              : []),
+          ],
+        },
+        ...(user?.role === 'superadmin'
           ? [
-              { path: '/audit-logs', icon: History, label: 'Audit Logs' },
-              { path: '/recycle-bin', icon: Trash2, label: 'Recycle Bin' },
+              {
+                title: 'SYSTEM ADMIN',
+                items: [
+                  { path: '/admin/users', icon: Shield, label: 'User Management' },
+                  { path: '/audit-logs', icon: History, label: 'System Audit' },
+                  { path: '/recycle-bin', icon: Trash2, label: 'Recycle Bin' },
+                ],
+              },
             ]
           : []),
-      ],
-    },
-    ...(user?.role === 'superadmin'
-      ? [
-          {
-            title: 'SYSTEM ADMIN',
-            items: [
-              { path: '/admin/users', icon: Shield, label: 'User Management' },
-              { path: '/audit-logs', icon: History, label: 'System Audit' },
-            ],
-          },
-        ]
-      : []),
-  ];
+      ];
 
   const bottomNavItems = [{ path: '/settings', icon: Settings, label: t('settings') }];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#E6F9F0] to-[#ECFDF5] font-inter">
+    <div className="min-h-screen font-sans">
       {/* Main Header */}
-      <header className="fixed top-0 left-0 right-0 h-14 md:h-16 bg-white/70 backdrop-blur-md border-b border-border z-40">
+      <header className="fixed top-0 left-0 right-0 h-14 md:h-16 bg-card/80 backdrop-blur-md border-b border-border z-40">
         <div
           className={cn(
             'h-full px-4 md:px-8 flex items-center justify-between ml-0 transition-all duration-300',
@@ -191,7 +203,7 @@ export const AppLayout = ({ children }) => {
               <span className="text-xs font-medium">{currentDate}</span>
             </div>
 
-            <OfflineIndicator />
+            <SyncStatusBadge />
             <LanguageSwitcher />
             <NotificationBell />
 
@@ -305,7 +317,7 @@ export const AppLayout = ({ children }) => {
             })}
             <button
               onClick={logout}
-              className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium text-red-500 hover:bg-red-50 transition-colors"
+              className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium text-destructive hover:bg-destructive/10 transition-colors"
             >
               <LogOut className="h-4 w-4" />
               <span>{t('logout')}</span>

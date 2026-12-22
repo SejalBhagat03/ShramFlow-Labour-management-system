@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AppLayout } from "@/layouts/AppLayout";
+import { PageHeader } from "@/features/shared/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Download, Calendar, TrendingUp, Users, Ruler, Loader2 } from "lucide-react";
 import { useDashboardStats } from "@/features/admin/hooks/useDashboardStats";
-import { format } from "date-fns";
+import { getISTDateString } from "@/features/shared/utils/utils";
+import { toast } from "sonner";
 import {
     BarChart,
     Bar,
@@ -43,6 +45,35 @@ const Reports = () => {
     const totalHours = productivityData.reduce((sum, d) => sum + d.hours, 0);
     const totalAmount = productivityData.reduce((sum, d) => sum + d.amount, 0);
 
+    const handleExportCSV = () => {
+        if (productivityData.length === 0) {
+            toast.info("No analytics data available to export for this period.");
+            return;
+        }
+        const escapeCell = (value) => {
+            let str = value === null || value === undefined ? "" : String(value);
+            if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+            return `"${str.replace(/"/g, '""')}"`;
+        };
+        const rows = [
+            ["Period", "Meters", "Hours", "Amount (INR)"].map(escapeCell).join(","),
+            ...productivityData.map((d) =>
+                [d.name, d.meters, d.hours, d.amount].map(escapeCell).join(",")
+            ),
+            ["TOTAL", totalMeters, totalHours, totalAmount].map(escapeCell).join(","),
+        ];
+        const blob = new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `shramflow-report-${dateRange}-${getISTDateString()}.csv`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        toast.success("Report exported successfully.");
+    };
+
     if (isLoading) {
         return (
             <AppLayout>
@@ -57,72 +88,71 @@ const Reports = () => {
     return (
         <AppLayout>
             <div className="space-y-8 animate-fade-in pb-12">
-                {/* 🎯 Premium Header */}
-                <div className="premium-header relative">
-                    <div>
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-500/10 text-indigo-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-indigo-200/50 backdrop-blur-md">
-                            <TrendingUp className="h-3 w-3" />
-                            Business Intelligence
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            System <span className="text-indigo-600">Analytics</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-indigo-500" />
-                            Performance and productivity insights for your active projects.
-                        </p>
-                    </div>
-                    <div className="flex items-center gap-2 lg:gap-3">
-                        <Select value={dateRange} onValueChange={setDateRange}>
-                            <SelectTrigger className="w-32 lg:w-40 h-11 rounded-2xl bg-white border border-slate-200 shadow-sm text-[10px] font-black uppercase tracking-widest">
-                                <div className="flex items-center gap-2">
-                                    <Calendar className="h-3.5 w-3.5 text-indigo-600" />
-                                    <SelectValue />
-                                </div>
-                            </SelectTrigger>
-                            <SelectContent className="rounded-2xl shadow-xl border-slate-100">
-                                <SelectItem value="week">This Week</SelectItem>
-                                <SelectItem value="month">This Month</SelectItem>
-                                <SelectItem value="quarter">This Quarter</SelectItem>
-                                <SelectItem value="all">All Time</SelectItem>
-                            </SelectContent>
-                        </Select>
-                        <Button variant="outline" className="h-11 px-4 lg:px-6 rounded-2xl border-slate-200 hover:bg-slate-50 font-black text-[10px] uppercase tracking-widest shadow-sm active:scale-95 transition-all">
-                            <Download className="h-4 w-4 lg:mr-2 text-indigo-600" />
-                            <span className="hidden lg:inline">{t("exportCSV")}</span>
-                        </Button>
-                    </div>
-                </div>
+                <PageHeader
+                    eyebrow="Business Intelligence"
+                    eyebrowIcon={TrendingUp}
+                    title="System"
+                    accent="Analytics"
+                    description="Performance and productivity insights for your active projects."
+                    descriptionIcon={Calendar}
+                    actions={
+                        <>
+                            <Select value={dateRange} onValueChange={setDateRange}>
+                                <SelectTrigger className="w-32 lg:w-40 h-11 rounded-2xl bg-card border border-border shadow-sm text-[10px] font-black uppercase tracking-widest">
+                                    <div className="flex items-center gap-2">
+                                        <Calendar className="h-3.5 w-3.5 text-primary" />
+                                        <SelectValue />
+                                    </div>
+                                </SelectTrigger>
+                                <SelectContent className="rounded-2xl shadow-xl border-border">
+                                    <SelectItem value="week">This Week</SelectItem>
+                                    <SelectItem value="month">This Month</SelectItem>
+                                    <SelectItem value="quarter">This Quarter</SelectItem>
+                                    <SelectItem value="all">All Time</SelectItem>
+                                </SelectContent>
+                            </Select>
+                            <Button
+                                variant="outline"
+                                onClick={handleExportCSV}
+                                disabled={productivityData.length === 0}
+                                className="h-11 px-4 lg:px-6 rounded-2xl border-border hover:bg-muted/60 font-black text-[10px] uppercase tracking-widest shadow-sm active:scale-95 transition-all"
+                            >
+                                <Download className="h-4 w-4 lg:mr-2 text-primary" />
+                                <span className="hidden lg:inline">{t("exportCSV")}</span>
+                            </Button>
+                        </>
+                    }
+                />
 
                 {/* Summary Cards */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 md:gap-6 animate-slide-up">
-                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-white/50">
-                        <div className="flex items-center gap-2 text-slate-400 mb-3">
-                            <Ruler className="h-4 w-4 text-emerald-500" />
-                            <span className="text-[10px] font-black uppercase tracking-widest">Total Meters</span>
+                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-border/60">
+                        <div className="flex items-center gap-2 text-muted-foreground mb-3">
+                            <Ruler className="h-4 w-4 text-primary" />
+                            <span className="section-label">Total Meters</span>
                         </div>
-                        <p className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">{totalMeters}m</p>
+                        <p className="text-2xl md:text-3xl font-black text-foreground tracking-tight">{totalMeters}m</p>
                     </div>
-                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-white/50">
-                        <div className="flex items-center gap-2 text-slate-400 mb-3">
-                            <TrendingUp className="h-4 w-4 text-amber-500" />
-                            <span className="text-[10px] font-black uppercase tracking-widest">Total Hours</span>
+                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-border/60">
+                        <div className="flex items-center gap-2 text-muted-foreground mb-3">
+                            <TrendingUp className="h-4 w-4 text-warning" />
+                            <span className="section-label">Total Hours</span>
                         </div>
-                        <p className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">{totalHours}h</p>
+                        <p className="text-2xl md:text-3xl font-black text-foreground tracking-tight">{totalHours}h</p>
                     </div>
-                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-white/50">
-                        <div className="flex items-center gap-2 text-slate-400 mb-3">
-                            <Users className="h-4 w-4 text-blue-500" />
-                            <span className="text-[10px] font-black uppercase tracking-widest">Labourers</span>
+                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-border/60">
+                        <div className="flex items-center gap-2 text-muted-foreground mb-3">
+                            <Users className="h-4 w-4 text-primary" />
+                            <span className="section-label">Labourers</span>
                         </div>
-                        <p className="text-2xl md:text-3xl font-black text-slate-900 tracking-tight">{stats.activeLabourers}</p>
+                        <p className="text-2xl md:text-3xl font-black text-foreground tracking-tight">{stats.activeLabourers}</p>
                     </div>
-                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-white/50">
-                        <div className="flex items-center gap-2 text-slate-400 mb-3">
-                            <span className="text-emerald-500 font-black">₹</span>
-                            <span className="text-[10px] font-black uppercase tracking-widest">Earnings</span>
+                    <div className="glass-strong p-5 rounded-[2rem] shadow-soft border border-border/60">
+                        <div className="flex items-center gap-2 text-muted-foreground mb-3">
+                            <span className="text-primary font-black">₹</span>
+                            <span className="section-label">Earnings</span>
                         </div>
-                        <p className="text-2xl md:text-3xl font-black text-emerald-600 tracking-tight">₹{totalAmount.toLocaleString()}</p>
+                        <p className="text-2xl md:text-3xl font-black text-primary tracking-tight">₹{totalAmount.toLocaleString()}</p>
                     </div>
                 </div>
 

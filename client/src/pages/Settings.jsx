@@ -7,11 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Slider } from "@/components/ui/slider";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/features/shared/hooks/use-toast";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import { User, Bell, Shield, Globe, Camera, Save } from "lucide-react";
+import { User, Bell, Globe, Save } from "lucide-react";
 
 /**
  * Settings page component for managing user profile and application preferences.
@@ -94,10 +93,10 @@ const Settings = () => {
                             <div className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse-soft" />
                             <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground/80">Workspace Preferences</span>
                         </div>
-                        <h1 className="text-xl sm:text-2xl md:text-3xl font-semibold tracking-tight text-foreground flex items-center gap-3">
+                        <h1 className="page-title flex items-center gap-3">
                             {t("settings")}
                         </h1>
-                        <p className="text-muted-foreground mt-1 text-xs sm:text-sm md:text-base font-medium">
+                        <p className="page-subtitle">
                             Manage your account, security, and application preferences
                         </p>
                     </div>
@@ -124,9 +123,6 @@ const Settings = () => {
                                             .join("")}
                                     </AvatarFallback>
                                 </Avatar>
-                                <Button size="icon" variant="outline" className="absolute -bottom-1 -right-1 h-7 w-7 md:h-8 md:w-8 rounded-full bg-background shadow-sm hover:bg-muted transition-colors">
-                                    <Camera className="h-3.5 w-3.5 md:h-4 md:w-4" />
-                                </Button>
                             </div>
                             <div>
                                 <h3 className="font-semibold text-foreground text-sm md:text-base">{user?.name}</h3>
@@ -203,18 +199,23 @@ const Settings = () => {
 
                     {/* Notification Settings Card */}
                     <div className="bg-card rounded-2xl border p-4 md:p-6 shadow-sm space-y-4">
-                        <div className="flex items-center gap-2 text-sm md:text-lg font-semibold border-b pb-3 -mx-4 px-4 md:-mx-6 md:px-6">
-                            <Bell className="h-4 w-4 md:h-5 md:w-5 text-primary" />
-                            {t("notifications")}
+                        <div className="flex items-center justify-between gap-2 text-sm md:text-lg font-semibold border-b pb-3 -mx-4 px-4 md:-mx-6 md:px-6">
+                            <span className="flex items-center gap-2">
+                                <Bell className="h-4 w-4 md:h-5 md:w-5 text-primary" />
+                                {t("notifications")}
+                            </span>
+                            <span className="text-[10px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-full bg-muted text-muted-foreground">
+                                Coming Soon
+                            </span>
                         </div>
 
-                        <div className="space-y-4 md:space-y-5">
+                        <div className="space-y-4 md:space-y-5 opacity-60">
                             <div className="flex items-center justify-between">
                                 <div>
                                     <p className="font-semibold text-foreground text-xs md:text-sm">Push Notifications</p>
                                     <p className="text-[10px] md:text-xs text-muted-foreground">Receive alerts on your device</p>
                                 </div>
-                                <Switch defaultChecked className="scale-75 md:scale-100" />
+                                <Switch disabled className="scale-75 md:scale-100" />
                             </div>
 
                             <div className="flex items-center justify-between">
@@ -222,14 +223,14 @@ const Settings = () => {
                                     <p className="font-semibold text-foreground text-xs md:text-sm">Payment Reminders</p>
                                     <p className="text-[10px] md:text-xs text-muted-foreground">Remind about pending payments</p>
                                 </div>
-                                <Switch defaultChecked className="scale-75 md:scale-100" />
+                                <Switch disabled className="scale-75 md:scale-100" />
                             </div>
                             <div className="flex items-center justify-between">
                                 <div>
                                     <p className="font-semibold text-foreground text-xs md:text-sm">Daily Summary</p>
                                     <p className="text-[10px] md:text-xs text-muted-foreground">Receive daily work summary</p>
                                 </div>
-                                <Switch className="scale-75 md:scale-100" />
+                                <Switch disabled className="scale-75 md:scale-100" />
                             </div>
                         </div>
                     </div>

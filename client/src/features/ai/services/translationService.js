@@ -1,4 +1,5 @@
 import { supabase } from '@/api/supabase';
+import { API_BASE } from '@/api/api';
 
 /**
  * TranslationService
@@ -18,7 +19,7 @@ export const translationService = {
 
         try {
             const { data: { session } } = await supabase.auth.getSession();
-            const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/translate`, {
+            const response = await fetch(`${API_BASE}/api/translate`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

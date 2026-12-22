@@ -2,6 +2,59 @@ const supabase = require('../config/supabase');
 const { logAudit } = require('../utils/logger');
 const baseService = require('../services/baseService');
 const equiflowService = require('../services/equiflowService');
+const {
+    getISTDateString,
+    escapeCsvCell,
+    clampPagination,
+    parsePositiveAmount,
+    pickFields
+} = require('../utils/helpers');
+
+const MAX_BULK_ENTRIES = 200;
+
+const WORK_ENTRY_CREATE_FIELDS = [
+    'labourer_id',
+    'project_id',
+    'date',
+    'task_type',
+    'meters',
+    'work_done',
+    'hours',
+    'rate_applied',
+    'amount',
+    'location',
+    'description',
+    'photo_url',
+    'before_photo_url',
+    'after_photo_url'
+];
+
+const WORK_ENTRY_UPDATE_FIELDS = [
+    'project_id',
+    'date',
+    'task_type',
+    'meters',
+    'work_done',
+    'hours',
+    'rate_applied',
+    'amount',
+    'location',
+    'description'
+];
+
+const ALLOWED_STATUS_TRANSITIONS = {
+    draft: new Set(['submitted', 'pending', 'approved', 'rejected']),
+    pending: new Set(['approved', 'rejected']),
+    submitted: new Set(['approved', 'rejected']),
+    approved: new Set(['rejected']), // 'paid' is only set through payment settlement
+    rejected: new Set(['pending', 'approved']),
+    paid: new Set([])
+};
+
+function isPrivilegedUser(req) {
+    const roles = req.userRoles || [];
+    return Boolean(req.isSuperAdmin || roles.includes('superadmin') || roles.includes('admin') || roles.includes('supervisor'));
+}
 
 exports.getAllWorkEntries = async (req, res, next) => {
     try {
@@ -9,9 +62,30 @@ exports.getAllWorkEntries = async (req, res, next) => {
             return res.status(403).json({ error: 'Invalid organization context' });
         }
 
-        const { page = 1, limit = 10, status, search = '' } = req.query;
-        const from = (page - 1) * limit;
-        const to = from + limit - 1;
+        const { page, limit, from, to } = clampPagination(req.query.page, req.query.limit, 10, 200);
+        const { status } = req.query;
+        let { labourer_id } = req.query;
+        const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+
+        // Non-privileged (labour) users may only read their own work entries
+        if (!isPrivilegedUser(req)) {
+            const { data: ownLabourer, error: labErr } = await supabase
+                .from('labourers')
+                .select('id')
+                .eq('user_id', req.user.id)
+                .eq('organization_id', req.orgId)
+                .eq('is_deleted', false)
+                .maybeSingle();
+
+            if (labErr) throw labErr;
+            if (!ownLabourer) {
+                return res.json({ data: [], pagination: { total: 0, page, limit, totalPages: 0 } });
+            }
+            if (labourer_id && labourer_id !== ownLabourer.id) {
+                return res.status(403).json({ error: 'Not authorized to view another labourer’s work entries' });
+            }
+            labourer_id = ownLabourer.id;
+        }
 
         let query = supabase
             .from('work_entries')
@@ -23,26 +97,24 @@ exports.getAllWorkEntries = async (req, res, next) => {
         if (status) {
             query = query.eq('status', status);
         }
-
+        if (labourer_id) {
+            query = query.eq('labourer_id', labourer_id);
+        }
         if (search) {
-            // Complex search across joined table might need ilike on labourer.name
-            // But since we are using Supabase JS client, we might need to filter by labourer name differently
-            // if we want to do it in one query.
-            // Simplified: Search in task_type or description for now.
             query = query.or(`task_type.ilike.%${search}%,description.ilike.%${search}%`);
         }
 
         const { data, error, count } = await query.range(from, to);
 
         if (error) throw error;
-        
+
         res.json({
             data,
             pagination: {
-                total: count,
-                page: parseInt(page),
-                limit: parseInt(limit),
-                totalPages: Math.ceil(count / limit)
+                total: count || 0,
+                page,
+                limit,
+                totalPages: Math.ceil((count || 0) / limit)
             }
         });
     } catch (error) {
@@ -52,22 +124,22 @@ exports.getAllWorkEntries = async (req, res, next) => {
 
 /**
  * detectAnomalies
- * Replaces basic thresholds with statistical analysis and concurrency checks.
+ * Scoped strictly to orgId and non-deleted records.
  */
 const detectAnomalies = async (entry, orgId) => {
-    let flags = [];
+    const flags = [];
     const { labourer_id, project_id, date, meters, work_done } = entry;
     const workValue = Number(work_done || meters || 0);
 
     try {
-        // 1. PROJECT TARGET CHECK
         if (project_id) {
             const { data: project } = await supabase
                 .from('projects')
                 .select('total_work_target, total_work_done')
                 .eq('id', project_id)
-                .single();
-            
+                .eq('organization_id', orgId)
+                .maybeSingle();
+
             if (project && project.total_work_target > 0) {
                 if ((Number(project.total_work_done) + workValue) > project.total_work_target) {
                     flags.push('CRITICAL_TARGET_EXCEEDED');
@@ -75,34 +147,31 @@ const detectAnomalies = async (entry, orgId) => {
             }
         }
 
-        // 2. CONCURRENCY CHECK (Same worker, same date, multiple projects)
         const { data: sameDayEntries } = await supabase
             .from('work_entries')
             .select('project_id, work_done, meters')
+            .eq('organization_id', orgId)
             .eq('labourer_id', labourer_id)
             .eq('date', date)
             .eq('is_deleted', false);
 
         if (sameDayEntries && sameDayEntries.length > 0) {
             const totalWorkToday = sameDayEntries.reduce((sum, e) => sum + Number(e.work_done || e.meters || 0), 0) + workValue;
-            
-            // Logic: A single human typically can't exceed 20 units of work alone in a day
             if (totalWorkToday > 20) {
                 flags.push('IMPROBABLE_DAILY_TOTAL');
             }
-            
-            // Logic: Working on more than 2 projects in a single day is a logistics anomaly
             const projectCount = new Set([...sameDayEntries.map(e => e.project_id), project_id]).size;
             if (projectCount > 2) {
                 flags.push('LOGISTICS_ANOMALY');
             }
         }
 
-        // 3. STATISTICAL ANOMALY (Z-Score Logic)
         const { data: history } = await supabase
             .from('work_entries')
             .select('work_done, meters')
+            .eq('organization_id', orgId)
             .eq('labourer_id', labourer_id)
+            .eq('is_deleted', false)
             .order('created_at', { ascending: false })
             .limit(20);
 
@@ -110,8 +179,7 @@ const detectAnomalies = async (entry, orgId) => {
             const values = history.map(h => Number(h.work_done || h.meters || 0));
             const mean = values.reduce((a, b) => a + b, 0) / values.length;
             const stdDev = Math.sqrt(values.map(x => Math.pow(x - mean, 2)).reduce((a, b) => a + b, 0) / values.length);
-            
-            // Logic: If work is > 2 Standard Deviations from mean, it's a statistical outlier
+
             if (stdDev > 0) {
                 const zScore = (workValue - mean) / stdDev;
                 if (zScore > 2.5) flags.push('STATISTICAL_OUTLIER_HIGH');
@@ -120,15 +188,14 @@ const detectAnomalies = async (entry, orgId) => {
             }
         }
 
-        // 4. DUPLICATE CHECK
-        const isDuplicate = sameDayEntries?.some(e => 
-            e.project_id === project_id && 
+        const isDuplicate = sameDayEntries?.some(e =>
+            e.project_id === project_id &&
             Number(e.work_done || e.meters) === workValue
         );
         if (isDuplicate) flags.push('DUPLICATE_ENTRY');
 
     } catch (e) {
-        console.warn('[AnomalyDetection] Advanced Engine failed:', e.message);
+        console.warn('[AnomalyDetection] Engine failed:', e.message);
     }
 
     return flags;
@@ -136,57 +203,93 @@ const detectAnomalies = async (entry, orgId) => {
 
 exports.createWorkEntry = async (req, res, next) => {
     try {
-        const { labourer_id, project_id, date, task_type, meters, work_done, rate_applied, amount, status = 'pending' } = req.body;
+        if (!req.orgId) {
+            return res.status(403).json({ error: 'Invalid organization context' });
+        }
 
-        // Basic validation
+        const payload = pickFields(req.body, WORK_ENTRY_CREATE_FIELDS);
+        const isSelfSubmit = !isPrivilegedUser(req);
+
+        // Non-privileged (labour) users may only submit claims for their own record as 'submitted'
+        if (isSelfSubmit) {
+            const { data: ownLabourer, error: labErr } = await supabase
+                .from('labourers')
+                .select('id, rate_per_meter')
+                .eq('user_id', req.user.id)
+                .eq('organization_id', req.orgId)
+                .eq('is_deleted', false)
+                .maybeSingle();
+
+            if (labErr) throw labErr;
+            if (!ownLabourer) {
+                return res.status(403).json({ error: 'No labourer profile linked to this account' });
+            }
+            payload.labourer_id = ownLabourer.id;
+            delete payload.amount;
+            delete payload.rate_applied;
+            if (ownLabourer.rate_per_meter > 0) {
+                payload.rate_applied = Number(ownLabourer.rate_per_meter);
+            }
+        }
+
+        const { labourer_id, project_id, date, meters, work_done, rate_applied, amount } = payload;
+
         if (!labourer_id || !date || (!meters && !work_done)) {
-            return res.status(400).json({ 
-                error: 'Missing required fields', 
-                required: ['labourer_id', 'date', 'work_done'] 
+            return res.status(400).json({
+                error: 'Missing required fields',
+                required: ['labourer_id', 'date', 'work_done']
             });
         }
 
-        // --- AUTOMATION: Calculate Amount if Missing ---
-        let finalAmount = amount;
-        let finalRate = rate_applied;
-        const workVolume = work_done || meters;
+        const workVolume = Number(work_done ?? meters);
+        if (!Number.isFinite(workVolume) || workVolume <= 0) {
+            return res.status(400).json({ error: 'Work volume (meters/work_done) must be a positive number' });
+        }
 
-        if (!finalAmount && project_id) {
-            // Fetch project default rate if not provided
+        let finalAmount = amount !== undefined && amount !== null && amount !== '' ? parsePositiveAmount(amount) : null;
+        if (amount !== undefined && amount !== null && amount !== '' && finalAmount === null) {
+            return res.status(400).json({ error: 'amount must be a positive number' });
+        }
+
+        let finalRate = rate_applied !== undefined && rate_applied !== null && rate_applied !== '' ? parsePositiveAmount(rate_applied) : null;
+        if (finalAmount === null && project_id) {
             const { data: project } = await supabase
                 .from('projects')
                 .select('default_rate, rate_type')
                 .eq('id', project_id)
-                .single();
-            
-            finalRate = finalRate || project?.default_rate || 1; // Fallback to 1 if not set
+                .eq('organization_id', req.orgId)
+                .maybeSingle();
+
+            finalRate = finalRate || project?.default_rate || 1;
+            finalAmount = workVolume * finalRate;
+        } else if (finalAmount === null && finalRate) {
             finalAmount = workVolume * finalRate;
         }
 
-        // --- ADVANCED ANOMALY DETECTION ---
-        const flags = await detectAnomalies({ ...req.body, amount: finalAmount, meters: workVolume }, req.orgId);
+        const flags = await detectAnomalies({ ...payload, amount: finalAmount, meters: workVolume }, req.orgId);
 
         const { data, error } = await supabase
             .from('work_entries')
-            .insert({ 
-                ...req.body, 
-                amount: finalAmount, 
+            .insert({
+                ...payload,
+                amount: finalAmount,
                 rate_applied: finalRate,
-                status, 
-                organization_id: req.orgId, 
-                flags 
+                status: isSelfSubmit ? 'submitted' : 'pending',
+                organization_id: req.orgId,
+                flags
             })
             .select()
             .single();
 
         if (error) throw error;
 
-        // --- AUTOMATION: Update Project Stats ---
         if (project_id) {
-            await supabase.rpc('update_project_stats', { _project_id: project_id });
+            const { error: statErr } = await supabase.rpc('update_project_stats', { _project_id: project_id });
+            if (statErr) {
+                console.warn('[WorkController] update_project_stats failed:', statErr.message);
+            }
         }
 
-        // Log audit
         await logAudit({
             req,
             action: 'CREATE',
@@ -197,32 +300,39 @@ exports.createWorkEntry = async (req, res, next) => {
 
         res.status(201).json(data);
     } catch (error) {
-        console.error('[WorkController] Unexpected Error:', error);
+        console.error('[WorkController] createWorkEntry Error:', error.message);
         next(error);
     }
 };
 
 /**
  * bulkCreateWorkEntries
- * Optimized to handle large batches with minimal database round-trips.
+ * Enforces batch size limits, allowlisted fields, and org-scoped rate lookups.
  */
 exports.bulkCreateWorkEntries = async (req, res, next) => {
     try {
+        if (!req.orgId) {
+            return res.status(403).json({ error: 'Invalid organization context' });
+        }
+
         const { entries } = req.body;
         if (!Array.isArray(entries) || entries.length === 0) {
             return res.status(400).json({ error: 'Invalid or empty entries array' });
         }
+        if (entries.length > MAX_BULK_ENTRIES) {
+            return res.status(400).json({ error: `Bulk upload exceeds limit of ${MAX_BULK_ENTRIES} entries` });
+        }
 
-        // 1. Gather all unique project IDs to pre-fetch rates
-        const projectIds = [...new Set(entries.map(e => e.project_id).filter(Boolean))];
-        let projectRates = {};
+        const projectIds = [...new Set(entries.map(e => e?.project_id).filter(Boolean))];
+        const projectRates = {};
 
         if (projectIds.length > 0) {
             const { data: projects, error: pError } = await supabase
                 .from('projects')
                 .select('id, default_rate')
+                .eq('organization_id', req.orgId)
                 .in('id', projectIds);
-            
+
             if (!pError && projects) {
                 projects.forEach(p => {
                     projectRates[p.id] = p.default_rate || 1;
@@ -233,16 +343,26 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
         const processedEntries = [];
         const uniqueProjectsInBatch = new Set();
 
-        // 2. Process entries with local cache
-        for (const entry of entries) {
-            const { project_id, meters, work_done, rate_applied, amount } = entry;
-            
-            let finalRate = rate_applied || projectRates[project_id] || 1;
-            const workVolume = work_done || meters || 0;
-            let finalAmount = amount || (workVolume * finalRate);
+        for (const rawEntry of entries) {
+            const entry = pickFields(rawEntry, WORK_ENTRY_CREATE_FIELDS);
+            if (!entry.labourer_id || !entry.date) {
+                return res.status(400).json({ error: 'Every entry requires labourer_id and date' });
+            }
 
-            // Note: detectAnomalies still performs DB checks; for true perfection, 
-            // that should also be batched, but we'll optimize the obvious bottleneck first.
+            const workVolume = Number(entry.work_done ?? entry.meters ?? 0);
+            if (!Number.isFinite(workVolume) || workVolume < 0) {
+                return res.status(400).json({ error: 'Invalid work volume in bulk entry' });
+            }
+
+            const finalRate = parsePositiveAmount(entry.rate_applied) || projectRates[entry.project_id] || 1;
+            const finalAmount = entry.amount !== undefined && entry.amount !== null && entry.amount !== ''
+                ? parsePositiveAmount(entry.amount)
+                : (workVolume * finalRate);
+
+            if (finalAmount === null) {
+                return res.status(400).json({ error: 'Invalid amount in bulk entry' });
+            }
+
             const flags = await detectAnomalies({ ...entry, amount: finalAmount, meters: workVolume }, req.orgId);
 
             processedEntries.push({
@@ -254,10 +374,9 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
                 status: 'pending'
             });
 
-            if (project_id) uniqueProjectsInBatch.add(project_id);
+            if (entry.project_id) uniqueProjectsInBatch.add(entry.project_id);
         }
 
-        // 3. Batch insert
         const { data, error } = await supabase
             .from('work_entries')
             .insert(processedEntries)
@@ -265,27 +384,34 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
 
         if (error) throw error;
 
-        // 4. Update Project Stats (Run in parallel for better speed)
-        await Promise.all(
-            Array.from(uniqueProjectsInBatch).map(pId => 
+        const statResults = await Promise.allSettled(
+            Array.from(uniqueProjectsInBatch).map(pId =>
                 supabase.rpc('update_project_stats', { _project_id: pId })
             )
         );
+        statResults.forEach(r => {
+            if (r.status === 'fulfilled' && r.value?.error) {
+                console.warn('[WorkController] update_project_stats failed:', r.value.error.message);
+            }
+        });
 
         res.status(201).json(data);
     } catch (error) {
-        console.error('[WorkController] Optimized Bulk Error:', error);
+        console.error('[WorkController] bulkCreateWorkEntries Error:', error.message);
         next(error);
     }
 };
 
 /**
  * undoLastEntry
- * Reverts the most recent work entry if created within the last 10 minutes
+ * Reverts the most recent unpaid work entry if created within the last 10 minutes.
  */
 exports.undoLastEntry = async (req, res, next) => {
     try {
-        // 1. Find the most recent entry for this org
+        if (!req.orgId) {
+            return res.status(403).json({ error: 'Invalid organization context' });
+        }
+
         const { data: lastEntry, error: fetchError } = await supabase
             .from('work_entries')
             .select('*')
@@ -293,38 +419,39 @@ exports.undoLastEntry = async (req, res, next) => {
             .eq('is_deleted', false)
             .order('created_at', { ascending: false })
             .limit(1)
-            .single();
+            .maybeSingle();
 
-        if (fetchError || !lastEntry) {
+        if (fetchError) throw fetchError;
+        if (!lastEntry) {
             return res.status(404).json({ error: 'No recent work entries found to undo.' });
         }
 
-        // 2. Check time window (10 mins)
-        const createdAt = new Date(lastEntry.created_at);
-        const now = new Date();
-        const diffMins = (now - createdAt) / (1000 * 60);
+        if (lastEntry.status === 'paid' || lastEntry.payment_id) {
+            return res.status(409).json({ error: 'Cannot undo a work entry that has already been paid.' });
+        }
 
+        const diffMins = (Date.now() - new Date(lastEntry.created_at).getTime()) / (1000 * 60);
         if (diffMins > 10) {
-            return res.status(400).json({ 
-                error: 'Undo window expired', 
-                message: 'You can only undo entries within 10 minutes of creation.' 
+            return res.status(400).json({
+                error: 'Undo window expired',
+                message: 'You can only undo entries within 10 minutes of creation.'
             });
         }
 
-        // 3. Perform soft delete
         const { error: deleteError } = await supabase
             .from('work_entries')
             .update({ is_deleted: true, deleted_at: new Date().toISOString() })
-            .eq('id', lastEntry.id);
+            .eq('id', lastEntry.id)
+            .eq('organization_id', req.orgId)
+            .eq('is_deleted', false);
 
         if (deleteError) throw deleteError;
 
-        // 4. Trigger Project Stat Update if applicable
         if (lastEntry.project_id) {
-            await supabase.rpc('update_project_stats', { _project_id: lastEntry.project_id });
+            const { error: statErr } = await supabase.rpc('update_project_stats', { _project_id: lastEntry.project_id });
+            if (statErr) console.warn('[WorkController] update_project_stats failed:', statErr.message);
         }
 
-        // 5. Log audit
         await logAudit({
             req,
             action: 'UNDO',
@@ -333,25 +460,28 @@ exports.undoLastEntry = async (req, res, next) => {
             newValue: { ...lastEntry, is_deleted: true }
         });
 
-        res.json({ 
-            message: 'Last entry successfully undone', 
-            undoneEntry: lastEntry 
+        res.json({
+            message: 'Last entry successfully undone',
+            undoneEntry: lastEntry
         });
     } catch (error) {
-        console.error('[WorkController] Undo Error:', error);
+        console.error('[WorkController] Undo Error:', error.message);
         next(error);
     }
 };
 
 /**
  * exportWeeklyReport
- * Generates a CSV report for the last 7 days
+ * Generates a formula-safe CSV report for the last 7 days (IST).
  */
 exports.exportWeeklyReport = async (req, res, next) => {
     try {
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const startDate = sevenDaysAgo.toISOString().split('T')[0];
+        if (!req.orgId) {
+            return res.status(403).json({ error: 'Invalid organization context' });
+        }
+
+        const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+        const startDate = getISTDateString(sevenDaysAgo);
 
         const { data: entries, error } = await supabase
             .from('work_entries')
@@ -359,36 +489,36 @@ exports.exportWeeklyReport = async (req, res, next) => {
             .eq('organization_id', req.orgId)
             .gte('date', startDate)
             .eq('is_deleted', false)
-            .order('date', { ascending: false });
+            .order('date', { ascending: false })
+            .limit(5000);
 
         if (error) throw error;
 
-        // Grouping logic for more useful CSV rows (Project + Date combinations)
         const rows = [
-            ['Date', 'Project Name', 'Work Done', 'Workers Count', 'Amount Paid', 'Health Status', 'Generated At'].join(',')
+            ['Date', 'Project Name', 'Work Done', 'Workers Count', 'Amount Paid', 'Health Status', 'Generated At'].map(escapeCsvCell).join(',')
         ];
 
-        const timestamp = new Date().toLocaleString();
-        
-        entries.forEach(e => {
+        const timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+
+        (entries || []).forEach(e => {
             const row = [
                 e.date,
-                `"${e.project?.name || 'Unknown'}"`,
+                e.project?.name || 'Unknown',
                 e.meters || e.work_done || 0,
-                1, // In this detailed view, 1 entry = 1 worker
+                1,
                 e.amount || 0,
                 e.project?.health_status || 'Good',
-                `"${timestamp}"`
-            ].join(',');
+                timestamp
+            ].map(escapeCsvCell).join(',');
             rows.push(row);
         });
 
-        res.setHeader('Content-Type', 'text/csv');
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename=ShramFlow_Weekly_Report_${startDate}.csv`);
         res.status(200).send(rows.join('\n'));
 
     } catch (error) {
-        console.error('[WorkController] Export Error:', error);
+        console.error('[WorkController] Export Error:', error.message);
         next(error);
     }
 };
@@ -396,23 +526,31 @@ exports.exportWeeklyReport = async (req, res, next) => {
 exports.updateWorkEntry = async (req, res, next) => {
     try {
         const { id } = req.params;
+        const updates = pickFields(req.body, WORK_ENTRY_UPDATE_FIELDS);
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).json({ error: 'No valid fields provided for update' });
+        }
 
-        // 1. Fetch old data for history
         const { data: oldData, error: fetchError } = await supabase
             .from('work_entries')
             .select('*')
             .eq('id', id)
             .eq('organization_id', req.orgId)
-            .single();
+            .eq('is_deleted', false)
+            .maybeSingle();
 
-        if (fetchError || !oldData) {
+        if (fetchError) throw fetchError;
+        if (!oldData) {
             return res.status(404).json({ error: 'Work Entry not found' });
         }
 
-        // 2. Perform Update
+        if (oldData.status === 'paid' || oldData.payment_id) {
+            return res.status(409).json({ error: 'Cannot edit a work entry that has already been paid' });
+        }
+
         const { data: newData, error: updateError } = await supabase
             .from('work_entries')
-            .update(req.body)
+            .update(updates)
             .eq('id', id)
             .eq('organization_id', req.orgId)
             .select()
@@ -420,16 +558,20 @@ exports.updateWorkEntry = async (req, res, next) => {
 
         if (updateError) throw updateError;
 
-        // 3. Log to edit_history
-        await supabase.from('edit_history').insert({
+        const { error: historyError } = await supabase.from('edit_history').insert({
             organization_id: req.orgId,
             entity_id: id,
             entity_type: 'WorkEntry',
-            previous_data: oldData, // Captured old data
+            previous_data: oldData,
             updated_data: newData,
-            reason: req.body.editReason || 'Standard Update',
+            reason: typeof req.body.editReason === 'string' && req.body.editReason.trim()
+                ? req.body.editReason.trim().slice(0, 500)
+                : 'Standard Update',
             updated_by: req.user.id
         });
+        if (historyError) {
+            console.warn('[WorkController] edit_history insert failed:', historyError.message);
+        }
 
         res.json(newData);
     } catch (error) {
@@ -439,31 +581,49 @@ exports.updateWorkEntry = async (req, res, next) => {
 
 /**
  * updateWorkStatus
- * Approve or reject a work entry
+ * Approve or reject a work entry with validated state transitions.
  */
 exports.updateWorkStatus = async (req, res, next) => {
     try {
         const { id } = req.params;
         const { status, rejected_reason } = req.body;
 
-        // 1. Organization context guard
         if (!req.orgId || req.orgId === 'null') {
             return res.status(403).json({ error: 'Invalid organization context' });
         }
 
-        const allowedStatuses = ['draft', 'submitted', 'approved', 'rejected', 'paid'];
+        const allowedStatuses = ['draft', 'pending', 'submitted', 'approved', 'rejected'];
         if (!allowedStatuses.includes(status)) {
-            return res.status(400).json({ error: 'Invalid status' });
+            return res.status(400).json({ error: 'Invalid status (paid status can only be set by payment settlement)' });
+        }
+
+        const { data: existing, error: fetchError } = await supabase
+            .from('work_entries')
+            .select('id, status, payment_id, approved_by, approved_at')
+            .eq('id', id)
+            .eq('organization_id', req.orgId)
+            .eq('is_deleted', false)
+            .maybeSingle();
+
+        if (fetchError) throw fetchError;
+        if (!existing) {
+            return res.status(404).json({ error: 'Work Entry not found' });
+        }
+
+        const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status] || new Set();
+        if (existing.status !== status && !allowedNext.has(status)) {
+            return res.status(409).json({
+                error: `Cannot transition work entry from '${existing.status}' to '${status}'`
+            });
         }
 
         const updates = {
             status,
-            approved_by: status === 'approved' ? req.user.id : null,
-            approved_at: status === 'approved' ? new Date().toISOString() : null,
-            rejected_reason: status === 'rejected' ? rejected_reason : null
+            approved_by: status === 'approved' ? req.user.id : (status === 'rejected' ? null : existing.approved_by),
+            approved_at: status === 'approved' ? new Date().toISOString() : (status === 'rejected' ? null : existing.approved_at),
+            rejected_reason: status === 'rejected' ? (rejected_reason || null) : null
         };
 
-        // 2. Perform core update
         const { data, error } = await supabase
             .from('work_entries')
             .update(updates)
@@ -473,64 +633,59 @@ exports.updateWorkStatus = async (req, res, next) => {
             .single();
 
         if (error) {
-            console.error('[WorkController.updateWorkStatus] DB Update Error:', error.message, error.details, error.hint);
-            return res.status(error.code === 'PGRST116' ? 404 : 400).json({ 
-                error: 'Update failed', 
-                message: error.message,
-                details: error.details,
-                hint: error.hint
+            console.error('[WorkController.updateWorkStatus] DB Update Error:', error.message);
+            return res.status(error.code === 'PGRST116' ? 404 : 400).json({
+                error: 'Update failed',
+                message: error.message
             });
         }
 
-        if (!data) {
-            return res.status(404).json({ error: 'Work Entry not found' });
-        }
-
-        // 3. Log audit (Isolated)
         try {
             await logAudit({
                 req,
-                action: status === 'approved' ? 'APPROVE' : 'REJECT',
+                action: status === 'approved' ? 'APPROVE' : (status === 'rejected' ? 'REJECT' : 'STATUS_UPDATE'),
                 entityType: 'WorkEntry',
                 entityId: id,
+                oldValue: existing,
                 newValue: data
             });
         } catch (auditErr) {
-            console.warn('[WorkController] Audit logging failed (non-critical):', auditErr.message);
+            console.warn('[WorkController] Audit logging failed:', auditErr.message);
         }
 
-        // 4. Notify labourer (Isolated)
-        try {
-            // Fetch labourer user_id separately to avoid join issues in update query
-            const { data: labourer } = await supabase
-                .from('labourers')
-                .select('user_id')
-                .eq('id', data.labourer_id)
-                .single();
+        if (status === 'approved' || status === 'rejected') {
+            try {
+                const { data: labourer } = await supabase
+                    .from('labourers')
+                    .select('user_id')
+                    .eq('id', data.labourer_id)
+                    .eq('organization_id', req.orgId)
+                    .maybeSingle();
 
-            if (labourer?.user_id) {
-                const { error: notifyError } = await supabase.rpc('create_notification', {
-                    _org_id: req.orgId,
-                    _user_id: labourer.user_id,
-                    _title: status === 'approved' ? 'Work Approved' : 'Work Rejected',
-                    _message: status === 'approved'
-                        ? `Your work on ${data.date} for ${data.meters || data.work_done || 0}m has been approved.`
-                        : `Your work on ${data.date} was rejected: ${rejected_reason}`,
-                    _type: status === 'approved' ? 'success' : 'error',
-                    _action_url: `/labour/${data.labourer_id}/ledger`
-                });
+                if (labourer?.user_id) {
+                    const { error: notifyError } = await supabase.rpc('create_notification', {
+                        _org_id: req.orgId,
+                        _user_id: labourer.user_id,
+                        _title: status === 'approved' ? 'Work Approved' : 'Work Rejected',
+                        _message: status === 'approved'
+                            ? `Your work on ${data.date} for ${data.meters || data.work_done || 0}m has been approved.`
+                            : `Your work on ${data.date} was rejected: ${rejected_reason || 'No reason provided'}`,
+                        _type: status === 'approved' ? 'success' : 'error',
+                        _action_url: `/labour/${data.labourer_id}/ledger`
+                    });
 
-                if (notifyError) {
-                    console.warn('[WorkController] Notification RPC failed:', notifyError.message);
+                    if (notifyError) {
+                        console.warn('[WorkController] Notification RPC failed:', notifyError.message);
+                    }
                 }
+            } catch (notifyErr) {
+                console.warn('[WorkController] Notification failed:', notifyErr.message);
             }
-        } catch (notifyErr) {
-            console.warn('[WorkController] Notification process failed (non-critical):', notifyErr.message);
         }
 
         res.json(data);
     } catch (error) {
-        console.error('[WorkController.updateWorkStatus] Critical Unhandled Error:', error);
+        console.error('[WorkController.updateWorkStatus] Error:', error.message);
         next(error);
     }
 };
@@ -549,7 +704,6 @@ exports.deleteWorkEntry = async (req, res, next) => {
             userId: req.user.id
         });
 
-        // Log audit
         await logAudit({
             req,
             action: 'DELETE',
@@ -566,29 +720,37 @@ exports.deleteWorkEntry = async (req, res, next) => {
 
 /**
  * getPendingAcknowledgments
- * Fetch pending acknowledgments for a labourer
+ * Fetch pending acknowledgments scoped to organization and (for labour users) own record only.
  */
 exports.getPendingAcknowledgments = async (req, res, next) => {
     try {
         const { labourerId } = req.query;
-        
-        // Security check: If role is labour, ensure they only fetch their own
-        if (req.user.role === 'labour') {
-            const { data: labourer } = await supabase
-                .from('labourers')
-                .select('id')
-                .eq('user_id', req.user.id)
-                .single();
-            
-            if (!labourer || labourer.id !== labourerId) {
-                return res.status(403).json({ error: 'Unauthorized to view these acknowledgments' });
-            }
+        if (!labourerId) {
+            return res.status(400).json({ error: 'labourerId is required' });
+        }
+
+        const { data: targetLabourer, error: labErr } = await supabase
+            .from('labourers')
+            .select('id, user_id')
+            .eq('id', labourerId)
+            .eq('organization_id', req.orgId)
+            .eq('is_deleted', false)
+            .maybeSingle();
+
+        if (labErr) throw labErr;
+        if (!targetLabourer) {
+            return res.status(404).json({ error: 'Labourer not found in this organization' });
+        }
+
+        if (!isPrivilegedUser(req) && targetLabourer.user_id !== req.user.id) {
+            return res.status(403).json({ error: 'Unauthorized to view these acknowledgments' });
         }
 
         const { data, error } = await supabase
             .from('work_acknowledgments')
-            .select('*, work_entries(*)')
+            .select('*, work_entries!inner(*)')
             .eq('labourer_id', labourerId)
+            .eq('work_entries.organization_id', req.orgId)
             .eq('status', 'pending');
 
         if (error) throw error;
@@ -600,19 +762,49 @@ exports.getPendingAcknowledgments = async (req, res, next) => {
 
 /**
  * acknowledgeWork
- * Labourer confirms or disputes an entry
+ * Labourer confirms or disputes their own work entry within their organization.
  */
 exports.acknowledgeWork = async (req, res, next) => {
     try {
         const { id } = req.params;
         const { status, notes } = req.body;
 
+        if (!['confirmed', 'disputed'].includes(status)) {
+            return res.status(400).json({ error: 'Invalid acknowledgment status' });
+        }
+
+        const { data: ack, error: fetchError } = await supabase
+            .from('work_acknowledgments')
+            .select('id, labourer_id, status, work_entries!inner(organization_id)')
+            .eq('id', id)
+            .eq('work_entries.organization_id', req.orgId)
+            .maybeSingle();
+
+        if (fetchError) throw fetchError;
+        if (!ack) {
+            return res.status(404).json({ error: 'Acknowledgment not found' });
+        }
+
+        if (!isPrivilegedUser(req)) {
+            const { data: labourer } = await supabase
+                .from('labourers')
+                .select('id')
+                .eq('id', ack.labourer_id)
+                .eq('user_id', req.user.id)
+                .eq('organization_id', req.orgId)
+                .maybeSingle();
+
+            if (!labourer) {
+                return res.status(403).json({ error: 'Unauthorized to update this acknowledgment' });
+            }
+        }
+
         const { data, error } = await supabase
             .from('work_acknowledgments')
-            .update({ 
-                status, 
-                notes, 
-                responded_at: new Date().toISOString() 
+            .update({
+                status,
+                notes: typeof notes === 'string' ? notes.slice(0, 1000) : null,
+                responded_at: new Date().toISOString()
             })
             .eq('id', id)
             .select()
@@ -620,7 +812,6 @@ exports.acknowledgeWork = async (req, res, next) => {
 
         if (error) throw error;
 
-        // Log audit
         await logAudit({
             req,
             action: 'ACKNOWLEDGE',
@@ -637,25 +828,26 @@ exports.acknowledgeWork = async (req, res, next) => {
 
 /**
  * getSmartSplit
- * Provides EquiFlow recommendations for work distribution
+ * Provides EquiFlow recommendations for work distribution.
  */
 exports.getSmartSplit = async (req, res, next) => {
     try {
         const { labour_ids, total_quantity } = req.body;
-        
-        if (!labour_ids || !total_quantity) {
-            return res.status(400).json({ error: 'Missing labour_ids or total_quantity' });
+        const parsedQty = parsePositiveAmount(total_quantity);
+
+        if (!Array.isArray(labour_ids) || labour_ids.length === 0 || !parsedQty) {
+            return res.status(400).json({ error: 'labour_ids array and positive total_quantity are required' });
         }
 
         const recommendations = await equiflowService.calculateSmartDistribution(
-            labour_ids, 
-            total_quantity, 
+            labour_ids,
+            parsedQty,
             req.orgId
         );
 
         res.json(recommendations);
     } catch (error) {
-        console.error('[WorkController] SmartSplit Error:', error);
+        console.error('[WorkController] SmartSplit Error:', error.message);
         next(error);
     }
 };

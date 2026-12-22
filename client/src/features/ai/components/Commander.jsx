@@ -84,18 +84,34 @@ const Commander = () => {
                                 </Command.Empty>
 
                                 <Command.Group heading="Main" className="px-2 py-3 text-[10px] font-bold uppercase tracking-widest text-white/30">
-                                    <Item icon={<LayoutDashboard />} onSelect={() => runCommand(() => navigate("/dashboard"))}>
-                                        Dashboard
-                                    </Item>
-                                    <Item icon={<Users />} onSelect={() => runCommand(() => navigate("/labourers"))}>
-                                        Manage Labourers
-                                    </Item>
-                                    <Item icon={<FileText />} onSelect={() => runCommand(() => navigate("/work-entries"))}>
-                                        Work Entries
-                                    </Item>
-                                    <Item icon={<CreditCard />} onSelect={() => runCommand(() => navigate("/payments"))}>
-                                        Payments
-                                    </Item>
+                                    {user?.role === 'labour' ? (
+                                        <>
+                                            <Item icon={<LayoutDashboard />} onSelect={() => runCommand(() => navigate("/labour-portal"))}>
+                                                Worker Portal
+                                            </Item>
+                                            <Item icon={<FileText />} onSelect={() => runCommand(() => navigate("/labour-v2"))}>
+                                                Work Assignments
+                                            </Item>
+                                            <Item icon={<Activity />} onSelect={() => runCommand(() => navigate("/daily-logs"))}>
+                                                Daily Logs
+                                            </Item>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Item icon={<LayoutDashboard />} onSelect={() => runCommand(() => navigate("/dashboard"))}>
+                                                Dashboard
+                                            </Item>
+                                            <Item icon={<Users />} onSelect={() => runCommand(() => navigate("/labourers"))}>
+                                                Manage Labourers
+                                            </Item>
+                                            <Item icon={<FileText />} onSelect={() => runCommand(() => navigate("/work-entries"))}>
+                                                Work Entries
+                                            </Item>
+                                            <Item icon={<CreditCard />} onSelect={() => runCommand(() => navigate("/payments"))}>
+                                                Payments
+                                            </Item>
+                                        </>
+                                    )}
                                 </Command.Group>
 
                                 <Command.Separator className="h-px bg-white/5 mx-2 my-2" />
@@ -104,22 +120,28 @@ const Commander = () => {
                                     <Item icon={<Settings />} onSelect={() => runCommand(() => navigate("/settings"))}>
                                         Settings
                                     </Item>
-                                    <Item icon={<Trash2 />} onSelect={() => runCommand(() => navigate("/recycle-bin"))}>
-                                        Recycle Bin
-                                    </Item>
-                                    <Item icon={<Activity />} onSelect={() => runCommand(() => navigate("/audit-logs"))}>
-                                        Audit Logs
-                                    </Item>
+                                    {user?.role !== 'labour' && (
+                                        <>
+                                            <Item icon={<Trash2 />} onSelect={() => runCommand(() => navigate("/recycle-bin"))}>
+                                                Recycle Bin
+                                            </Item>
+                                            <Item icon={<Activity />} onSelect={() => runCommand(() => navigate("/audit-logs"))}>
+                                                Audit Logs
+                                            </Item>
+                                        </>
+                                    )}
                                     <Item icon={<LogOut />} onSelect={() => runCommand(() => logout())} className="text-red-400">
                                         Logout
                                     </Item>
                                 </Command.Group>
 
-                                <Command.Group heading="Help" className="px-2 py-3 text-[10px] font-bold uppercase tracking-widest text-white/30">
-                                    <Item icon={<HelpCircle />} onSelect={() => runCommand(() => navigate("/reports"))}>
-                                        View Reports
-                                    </Item>
-                                </Command.Group>
+                                {user?.role !== 'labour' && (
+                                    <Command.Group heading="Analytics" className="px-2 py-3 text-[10px] font-bold uppercase tracking-widest text-white/30">
+                                        <Item icon={<HelpCircle />} onSelect={() => runCommand(() => navigate("/reports"))}>
+                                            View Reports
+                                        </Item>
+                                    </Command.Group>
+                                )}
                             </Command.List>
                         </Command>
                         

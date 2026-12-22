@@ -1,14 +1,14 @@
+import { API_BASE } from '@/api/api';
+
 /**
  * Service for Recycle Bin operations
  */
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001';
-
 export const trashService = {
     /**
      * Get all trash items
      */
     getTrash: async (token) => {
-        const response = await fetch(`${API_BASE_URL}/api/trash`, {
+        const response = await fetch(`${API_BASE}/api/trash`, {
             headers: {
                 'Authorization': `Bearer ${token}`
             }
@@ -21,7 +21,7 @@ export const trashService = {
      * Restore an item
      */
     restore: async (id, token) => {
-        const response = await fetch(`${API_BASE_URL}/api/trash/restore/${id}`, {
+        const response = await fetch(`${API_BASE}/api/trash/restore/${id}`, {
             method: 'POST',
             headers: {
                 'Authorization': `Bearer ${token}`
@@ -35,7 +35,7 @@ export const trashService = {
      * Permanently delete an item
      */
     permanentDelete: async (id, token) => {
-        const response = await fetch(`${API_BASE_URL}/api/trash/${id}`, {
+        const response = await fetch(`${API_BASE}/api/trash/${id}`, {
             method: 'DELETE',
             headers: {
                 'Authorization': `Bearer ${token}`

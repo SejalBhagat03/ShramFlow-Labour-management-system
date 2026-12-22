@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter }
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useState, useRef, useEffect } from 'react';
 import { HardHat, UserCircle, Phone, Lock, Mail, User, Loader2, Eye, EyeOff, ShieldCheck, Sparkles, ArrowRight } from 'lucide-react';
 import { useToast } from '@/features/shared/hooks/use-toast';
@@ -24,6 +25,7 @@ const Login = () => {
     const { login, signup, isLoading: authLoading, isAuthenticated, user } = useAuth();
     const navigate = useNavigate();
     const { toast } = useToast();
+    const [infoDialog, setInfoDialog] = useState(null); // 'privacy' | 'terms' | null
 
     // Navigation Effect
     useEffect(() => {
@@ -113,10 +115,16 @@ const Login = () => {
                     const sessionUser = await Promise.race([
                         authService.getUserProfile(data.user.id, data.user),
                         new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15000))
-                    ]).catch(() => ({ role: 'supervisor' }));
+                    ]);
 
-                    if (sessionUser.role === 'labour') {
-                        toast({ title: 'Access Denied', description: 'This account requires worker login.', variant: 'destructive' });
+                    if (!sessionUser?.role || sessionUser.role === 'labour') {
+                        toast({
+                            title: 'Access Denied',
+                            description: sessionUser?.role === 'labour'
+                                ? 'This account requires worker login.'
+                                : 'Unable to verify account role. Please try again.',
+                            variant: 'destructive'
+                        });
                         await supabase.auth.signOut();
                         setIsSubmitting(false);
                         submittingRef.current = false;
@@ -125,7 +133,14 @@ const Login = () => {
                     toast({ title: 'Success', description: 'Welcome back to ShramFlow!' });
                     navigate('/dashboard', { replace: true });
                 } catch (e) {
-                    navigate('/dashboard', { replace: true });
+                    toast({
+                        title: 'Login Failed',
+                        description: 'Could not verify your account profile. Please try again.',
+                        variant: 'destructive'
+                    });
+                    await supabase.auth.signOut();
+                    setIsSubmitting(false);
+                    submittingRef.current = false;
                 }
             }
         } catch (err) {
@@ -194,9 +209,9 @@ const Login = () => {
                 const sessionUser = await Promise.race([
                     authService.getUserProfile(data.user.id, data.user),
                     new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 15000))
-                ]).catch(() => ({ role: 'labour' }));
+                ]);
 
-                if (sessionUser.role !== 'labour') {
+                if (sessionUser?.role !== 'labour') {
                     toast({ title: 'Denied', description: 'Not a worker account', variant: 'destructive' });
                     await supabase.auth.signOut();
                     setIsSubmitting(false);
@@ -204,7 +219,13 @@ const Login = () => {
                 }
                 navigate('/labour-portal', { replace: true });
             } catch (e) {
-                navigate('/labour-portal', { replace: true });
+                toast({
+                    title: 'Login Failed',
+                    description: 'Could not verify your worker profile. Please try again.',
+                    variant: 'destructive'
+                });
+                await supabase.auth.signOut();
+                setIsSubmitting(false);
             }
         }
     };
@@ -499,12 +520,59 @@ const Login = () => {
                 transition={{ delay: 0.5 }}
                 className="z-10 mt-8 flex items-center gap-6 text-sm font-medium text-muted-foreground"
             >
-                <a href="#" className="hover:text-primary transition-colors">Privacy</a>
+                <button
+                    type="button"
+                    onClick={() => setInfoDialog('privacy')}
+                    className="hover:text-primary transition-colors"
+                >
+                    Privacy
+                </button>
                 <div className="w-1 h-1 rounded-full bg-muted-foreground/30" />
-                <a href="#" className="hover:text-primary transition-colors">Terms</a>
+                <button
+                    type="button"
+                    onClick={() => setInfoDialog('terms')}
+                    className="hover:text-primary transition-colors"
+                >
+                    Terms
+                </button>
                 <div className="w-1 h-1 rounded-full bg-muted-foreground/30" />
-                <a href="#" className="hover:text-primary transition-colors">Help Center</a>
+                <a
+                    href="mailto:bhagatsejal08@gmail.com?subject=ShramFlow%20Help%20Center"
+                    className="hover:text-primary transition-colors"
+                >
+                    Help Center
+                </a>
             </motion.div>
+
+            <Dialog open={!!infoDialog} onOpenChange={(open) => !open && setInfoDialog(null)}>
+                <DialogContent className="sm:max-w-md rounded-2xl">
+                    <DialogHeader>
+                        <DialogTitle>
+                            {infoDialog === 'privacy' ? 'Privacy Policy' : 'Terms of Use'}
+                        </DialogTitle>
+                        <DialogDescription>
+                            {infoDialog === 'privacy'
+                                ? 'How ShramFlow handles your organization and workforce data.'
+                                : 'Basic usage rules for accessing ShramFlow.'}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-3 text-sm text-muted-foreground leading-relaxed">
+                        {infoDialog === 'privacy' ? (
+                            <>
+                                <p>ShramFlow stores only the account, workforce, work entry, and payment records required to operate your organization&apos;s labour ledger.</p>
+                                <p>Access is strictly scoped to your assigned organization and role. Your data is never sold to third parties.</p>
+                                <p>For data removal or privacy questions, contact <a href="mailto:bhagatsejal08@gmail.com" className="text-primary underline">bhagatsejal08@gmail.com</a>.</p>
+                            </>
+                        ) : (
+                            <>
+                                <p>Accounts are issued for authorized supervisors and registered workers within their organization.</p>
+                                <p>Users are responsible for keeping login credentials confidential and recording accurate work and payment entries.</p>
+                                <p>Audit logs record approvals, edits, and payment actions to protect both supervisors and workers.</p>
+                            </>
+                        )}
+                    </div>
+                </DialogContent>
+            </Dialog>
         </div>
     );
 };

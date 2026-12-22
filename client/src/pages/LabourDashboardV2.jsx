@@ -4,8 +4,10 @@ import { useAuth } from '@/features/auth/hooks/useAuth';
 import { useLabourAssignments } from '@/features/work/hooks/useLabourAssignments';
 import { useUpdateLabourClaim } from '@/features/work/hooks/useUpdateLabourClaim';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
-import { Loader2, Wallet, TrendingUp, CheckCircle2 } from 'lucide-react';
+import { Loader2, Wallet, TrendingUp, CheckCircle2, ClipboardList } from 'lucide-react';
+import { useToast } from '@/features/shared/hooks/use-toast';
 import { useLabourFinancials } from '@/features/workforce/hooks/useLabourFinancials';
 import { Card, CardContent } from '@/components/ui/card';
 import { cn } from '@/features/shared/utils/utils';
@@ -16,6 +18,7 @@ import { useState, useEffect } from 'react';
  */
 const LabourDashboardV2 = () => {
     const { t } = useTranslation();
+    const { toast } = useToast();
     const { user } = useAuth();
     const { assignments = [], isLoading } = useLabourAssignments({ labourerId: user?.id });
     const { data: financials, isLoading: isFinLoading } = useLabourFinancials();
@@ -42,7 +45,11 @@ const LabourDashboardV2 = () => {
     const handleSubmit = (a) => {
         const val = Number(claimValues[a.id] || 0);
         if (val > a.assigned_quantity) {
-            alert('Cannot claim more than assigned quantity');
+            toast({
+                title: 'Invalid Claim',
+                description: 'Cannot claim more than assigned quantity.',
+                variant: 'destructive'
+            });
             return;
         }
         updateClaimMutation.mutate({ assignmentId: a.id, claim: val });
@@ -134,7 +141,7 @@ const LabourDashboardV2 = () => {
                     </div>
                 ) : assignments.length === 0 ? (
                     <div className="glass-strong rounded-[2.5rem] p-20 text-center animate-slide-up">
-                        <Loader2 className="h-12 w-12 text-slate-200 mx-auto mb-4" />
+                        <ClipboardList className="h-12 w-12 text-slate-300 mx-auto mb-4" />
                         <h3 className="text-lg font-bold text-slate-600">No Assignments Yet</h3>
                         <p className="text-xs text-slate-400 mt-1 uppercase font-bold tracking-widest">Your supervisor will assign work shortly.</p>
                     </div>
@@ -196,9 +203,9 @@ const LabourDashboardV2 = () => {
                                                         <Button
                                                             className="h-10 px-6 rounded-xl font-black uppercase tracking-widest text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white shadow-glow-sm hover:shadow-glow transition-all active:scale-95"
                                                             onClick={() => handleSubmit(a)}
-                                                            disabled={updateClaimMutation.isLoading}
+                                                            disabled={updateClaimMutation.isPending}
                                                         >
-                                                            {updateClaimMutation.isLoading ? (
+                                                            {updateClaimMutation.isPending ? (
                                                                 <Loader2 className="h-4 w-4 animate-spin" />
                                                             ) : (
                                                                 t("submit", "Confirm")

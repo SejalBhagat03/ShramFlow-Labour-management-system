@@ -1,16 +1,25 @@
-import { createContext, useContext, useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { AuthContext } from './AuthContext';
 import { supabase } from '@/api/supabase';
 import { authService } from '@/features/auth/services/authService';
+import { API_BASE } from '@/api/api';
+
+const CHAT_HISTORY_KEY = 'shramflow_chat_history';
+
+function withTimeout(promise, ms, message) {
+    let timerId;
+    const timeoutPromise = new Promise((_, reject) => {
+        timerId = setTimeout(() => reject(new Error(message)), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timerId));
+}
 
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [session, setSession] = useState(null);
     const [isLoading, setIsLoading] = useState(true);
-    // Use a ref for the auth state listener to avoid stale closure issues
     const userRef = useRef(null);
-    
-    // Update ref whenever state changes
+
     useEffect(() => {
         userRef.current = user;
     }, [user]);
@@ -18,44 +27,23 @@ export function AuthProvider({ children }) {
     useEffect(() => {
         let mounted = true;
         let lastUserId = null;
-        let isFirstLoad = true;
         const loadingUsers = new Set();
 
-        const syncProfile = async (session, source = 'unknown') => {
-            if (!mounted || !session?.user) return;
+        const syncProfile = async (activeSession) => {
+            if (!mounted || !activeSession?.user) return;
 
-            const userId = session.user.id;
+            const userId = activeSession.user.id;
             if (loadingUsers.has(userId)) return;
-            
-            // If we already have a confirmed DB profile for this user, skip refresh
+
             if (lastUserId === userId && userRef.current && !userRef.current.isFallback) return;
-            
+
             loadingUsers.add(userId);
             lastUserId = userId;
 
             try {
-                // Background fetch - we don't 'await' this in the main load flow anymore
-                const profile = await authService.getUserProfile(userId, session.user);
-                
+                // Always resolve role & organization_id from DB tables, never write/trust user_metadata for authz
+                const profile = await authService.getUserProfile(userId, activeSession.user);
                 if (mounted) {
-                    // Sync metadata if DB changed (background)
-                    const meta = session.user.user_metadata || {};
-                    const hasMetaIssue = (
-                         profile.role !== meta.role || 
-                         profile.name !== (meta.full_name || meta.name) || 
-                         profile.organization_id !== meta.organization_id
-                    );
-
-                    if (hasMetaIssue) {
-                        supabase.auth.updateUser({
-                            data: { 
-                                role: profile.role, 
-                                full_name: profile.name,
-                                organization_id: profile.organization_id 
-                            }
-                        }).catch(() => {});
-                    }
-
                     setUser(profile);
                 }
             } catch (err) {
@@ -66,88 +54,78 @@ export function AuthProvider({ children }) {
             }
         };
 
-        const handleAuthState = async (session, source = 'unknown') => {
+        const handleAuthState = async (activeSession) => {
             if (!mounted) return;
 
-            setSession(session);
-            if (!session?.user) {
+            setSession(activeSession);
+            if (!activeSession?.user) {
                 setUser(null);
                 setIsLoading(false);
                 return;
             }
 
-            // OPTIMISTIC UPDATE: Set user immediately from metadata so they don't wait
-            const meta = session.user.user_metadata || {};
+            // Neutral optimistic placeholder until DB confirms actual role & org
+            const meta = activeSession.user.user_metadata || {};
             const optimisticProfile = {
-                id: session.user.id,
-                email: session.user.email,
+                id: activeSession.user.id,
+                email: activeSession.user.email,
                 name: meta.full_name || meta.name || 'User',
-                role: meta.role || 'labour',
-                organization_id: meta.organization_id || null,
-                isFallback: true // We mark as fallback until DB confirms
+                role: null,
+                organization_id: null,
+                isFallback: true
             };
 
             setUser(optimisticProfile);
-            setIsLoading(false); // Stop the spinner IMMEDIATELY
+            setIsLoading(false);
+            syncProfile(activeSession);
+        };
 
-            // Then sync with DB in background
-            syncProfile(session, source);
+        const attemptRecovery = async () => {
+            if (!mounted) return;
+            try {
+                const { data: { session: localSession } } = await supabase.auth.getSession();
+                if (localSession) {
+                    await handleAuthState(localSession);
+                } else {
+                    setIsLoading(false);
+                }
+            } catch {
+                if (mounted) setIsLoading(false);
+            }
         };
 
         const init = async () => {
             try {
-                // Shorter timeout (3s) for initial load to prevent hanging on slow networks
-                const session = await Promise.race([
+                const activeSession = await withTimeout(
                     authService.getSession(),
-                    new Promise((_, reject) => 
-                        setTimeout(() => reject(new Error('session fetch timeout')), 3000)
-                    )
-                ]);
-                await handleAuthState(session, 'init');
+                    3000,
+                    'session fetch timeout'
+                );
+                await handleAuthState(activeSession);
             } catch (err) {
-                // Only log if we're actually online and NOT on a flaky connection
                 if (navigator.onLine && !err.message.includes('timeout')) {
                     console.warn(`[AuthContext] Init session check failed: ${err.message}`);
-                } else if (import.meta.env.DEV && navigator.onLine) {
-                    console.debug(`[AuthContext] Init session check timed out (online).`);
                 }
-                
                 if (mounted) {
                     await attemptRecovery();
                 }
             }
         };
 
-        const attemptRecovery = async () => {
-            if (!mounted) return;
-            // Try to get local session synchronously from Supabase storage
-            try {
-                const { data: { session: localSession } } = await supabase.auth.getSession();
-                if (localSession) {
-                    await handleAuthState(localSession, 'init-recovery');
-                } else {
-                    setIsLoading(false);
-                }
-            } catch (innerErr) {
-                setIsLoading(false);
-            }
-        };
-
         init();
 
         const { data: listener } = supabase.auth.onAuthStateChange(
-            async (event, session) => {
+            async (event, activeSession) => {
                 if (event === 'SIGNED_OUT') {
                     lastUserId = null;
                     setUser(null);
                     setSession(null);
                     setIsLoading(false);
                 } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') {
-                    setSession(session);
-                    // Use ref to check current state in the listener
+                    setSession(activeSession);
                     const currentUser = userRef.current;
-                    if (!currentUser || currentUser.isFallback || (session?.user && session.user.id !== currentUser.id)) {
-                        await handleAuthState(session, 'onAuthStateChange');
+                    if (!currentUser || currentUser.isFallback || (activeSession?.user && activeSession.user.id !== currentUser.id)) {
+                        await handleAuthState(activeSession);
                     }
                 }
             }
@@ -159,42 +137,54 @@ export function AuthProvider({ children }) {
         };
     }, []);
 
-    // Wrap Supabase auth helpers to keep calling sites simple (email, password)
     const login = async (identifier, password) => {
         try {
-            // Add safety timeout to sign in
-            return await Promise.race([
+            return await withTimeout(
                 supabase.auth.signInWithPassword({ email: identifier, password }),
-                new Promise((_, rej) => setTimeout(() => rej(new Error('login timeout')), 20000))
-            ]);
+                20000,
+                'login timeout'
+            );
         } catch (err) {
             console.error('[AuthContext] login failed or timed out:', err.message);
             return { error: err };
         }
     };
 
-    const signup = async (email, password, fullName = '', phone = '', role = 'supervisor') => {
+    const signup = async (email, password, fullName = '', phone = '') => {
         try {
-            // Add safety timeout to sign up
-            return await Promise.race([
-                supabase.auth.signUp({
-                    email,
-                    password,
-                    options: {
-                        data: {
-                            full_name: fullName,
-                            phone,
-                            role
-                        }
-                    }
+            const response = await withTimeout(
+                fetch(`${API_BASE}/api/auth/register-supervisor`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, password, fullName, phone })
                 }),
-                new Promise((_, rej) => setTimeout(() => rej(new Error('signup timeout')), 30000))
-            ]);
+                30000,
+                'signup timeout'
+            );
+
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                return { error: new Error(data.error || 'Signup failed. Please try again.') };
+            }
+
+            return { data, error: null };
         } catch (err) {
             console.error('[AuthContext] signup failed or timed out:', err.message);
             return { error: err };
         }
     };
+
+    const logout = useCallback(async () => {
+        try {
+            await authService.signOut();
+        } catch (err) {
+            console.warn('[AuthContext] Remote signOut failed, clearing local session:', err.message);
+        } finally {
+            localStorage.removeItem(CHAT_HISTORY_KEY);
+            setUser(null);
+            setSession(null);
+        }
+    }, []);
 
     return (
         <AuthContext.Provider
@@ -205,7 +195,7 @@ export function AuthProvider({ children }) {
                 isLoading,
                 login,
                 signup,
-                logout: authService.signOut
+                logout
             }}
         >
             {children}

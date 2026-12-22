@@ -11,9 +11,19 @@ const supabase = require('../config/supabase');
  */
 router.post('/create-user', protect, authorize(['supervisor']), async (req, res) => {
     try {
-        const { email, password, fullName, phone, orgId } = req.body;
+        if (!req.orgId) {
+            return res.status(403).json({ error: 'Invalid organization context' });
+        }
 
-        // 1. Create the user in Supabase Auth using Admin Client
+        const { email, password, fullName, phone } = req.body;
+        if (!email || !password || !fullName) {
+            return res.status(400).json({ error: 'email, password, and fullName are required' });
+        }
+        if (typeof password !== 'string' || password.length < 6) {
+            return res.status(400).json({ error: 'Password must be at least 6 characters' });
+        }
+
+        // Always bind the new account to the authenticated caller's verified organization
         const { data: authData, error: authError } = await supabase.auth.admin.createUser({
             email,
             password,
@@ -21,7 +31,7 @@ router.post('/create-user', protect, authorize(['supervisor']), async (req, res)
             user_metadata: {
                 full_name: fullName,
                 phone: phone || null,
-                organization_id: orgId,
+                organization_id: req.orgId,
                 role: 'labour'
             }
         });
@@ -40,19 +50,30 @@ router.post('/create-user', protect, authorize(['supervisor']), async (req, res)
 
         if (roleError) {
             console.error('[Labour Role Assign Error]:', roleError.message);
-            // We don't fail the whole request if just the role table update fails, 
-            // but we log it.
+            const { error: rollbackError } = await supabase.auth.admin.deleteUser(userId);
+            if (rollbackError) {
+                console.error('[Labour Auth Rollback Error]:', rollbackError.message);
+            }
+            return res.status(500).json({ error: 'Failed to assign labour role; account creation rolled back' });
         }
 
-        console.log(`[Success] Created labourer account: ${userId} for ${email}`);
-        
-        res.json({
-            userId: userId,
-            message: "Labour account created successfully"
+        // 3. Ensure profile is linked to the caller's verified organization
+        const { error: profileError } = await supabase
+            .from('profiles')
+            .update({ organization_id: req.orgId, full_name: fullName })
+            .eq('user_id', userId);
+
+        if (profileError) {
+            console.warn('[Labour Profile Link Warning]:', profileError.message);
+        }
+
+        res.status(201).json({
+            userId,
+            message: 'Labour account created successfully'
         });
     } catch (error) {
         console.error('[Labour User Creation Error]:', error.message);
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: 'Failed to create labour account' });
     }
 });
 

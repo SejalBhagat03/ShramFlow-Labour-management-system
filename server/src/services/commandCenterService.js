@@ -1,5 +1,6 @@
 const supabase = require('../config/supabase');
 const equiflowService = require('./equiflowService');
+const { getISTDateString } = require('../utils/helpers');
 
 /**
  * commandCenterService
@@ -7,35 +8,46 @@ const equiflowService = require('./equiflowService');
  */
 class CommandCenterService {
     async getInsights(orgId, supervisorId) {
-        const today = new Date().toISOString().split('T')[0];
-        
-        // 1. Fetch data for analysis
+        const today = getISTDateString();
+
+        // 1. Fetch data for analysis (avoid assuming optional is_deleted column exists in SQL on projects)
         const [
-            { data: projects = [] },
-            { data: todayEntries = [] },
-            { data: yesterdayEntries = [] },
-            { data: approvedUnpaid = [] },
-            { data: activities = [] }
+            projectsRes,
+            todayRes,
+            yesterdayRes,
+            unpaidRes,
+            activitiesRes
         ] = await Promise.all([
-            // Live Project data
             supabase.from('projects').select('*').eq('organization_id', orgId).eq('status', 'Ongoing'),
-            // Today's Work Entries
-            supabase.from('work_entries').select('*, labourer:labourers(*)').eq('organization_id', orgId).eq('date', today),
-            // Yesterday's Work Entries (for suggestions)
-            supabase.from('work_entries').select('*, labourer:labourers(*)').eq('organization_id', orgId).eq('date', this._getYesterdayDate()),
-            // All Approved but Unpaid Entries (for financial stats)
-            supabase.from('work_entries').select('amount').eq('organization_id', orgId).eq('status', 'approved').is('payment_id', null),
-            // Recent Activities
+            supabase.from('work_entries').select('*, labourer:labourers(*)').eq('organization_id', orgId).eq('date', today).eq('is_deleted', false),
+            supabase.from('work_entries').select('*, labourer:labourers(*)').eq('organization_id', orgId).eq('date', this._getYesterdayDate()).eq('is_deleted', false),
+            supabase.from('work_entries').select('amount').eq('organization_id', orgId).eq('status', 'approved').is('payment_id', null).eq('is_deleted', false),
             supabase.from('activities').select('*').eq('organization_id', orgId).order('created_at', { ascending: false }).limit(15)
         ]);
 
-        const totalPending = (approvedUnpaid || []).reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+        [
+            ['projects', projectsRes],
+            ['todayEntries', todayRes],
+            ['yesterdayEntries', yesterdayRes],
+            ['approvedUnpaid', unpaidRes],
+            ['activities', activitiesRes]
+        ].forEach(([label, res]) => {
+            if (res.error) console.warn(`[CommandCenter] Query '${label}' warning:`, res.error.message);
+        });
+
+        const projects = (projectsRes.data || []).filter(p => p.is_deleted !== true);
+        const todayEntries = todayRes.data || [];
+        const yesterdayEntries = yesterdayRes.data || [];
+        const approvedUnpaid = unpaidRes.data || [];
+        const activities = activitiesRes.data || [];
+
+        const totalPending = approvedUnpaid.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
         // 2. Generate Actions
-        const actions = this._generateActions(projects || [], todayEntries || [], yesterdayEntries || []);
+        const actions = this._generateActions(projects, todayEntries, yesterdayEntries);
 
         // 3. Generate Alerts
-        const alerts = await this._generateAlerts(projects || [], todayEntries || [], orgId);
+        const alerts = await this._generateAlerts(projects, todayEntries, orgId);
         
         // 3b. Add Burnout Alerts from EquiFlow
         const burnoutRisks = await equiflowService.getOverworkedAlerts(orgId);
@@ -57,8 +69,8 @@ class CommandCenterService {
         const labourStats = await this._calculateLabourStats(todayEntries, orgId);
 
         // 6. Trends & Summary
-        const trends = this._calculateTrends(todayEntries || [], yesterdayEntries || []);
-        const totalWorkToday = (todayEntries || []).reduce((sum, e) => sum + Number(e.meters || e.work_done || 0), 0);
+        const trends = this._calculateTrends(todayEntries, yesterdayEntries);
+        const totalWorkToday = todayEntries.reduce((sum, e) => sum + Number(e.meters || e.work_done || 0), 0);
         
         // 7. Weekly Summary (Aggregated)
         const weeklySummary = await this._calculateWeeklySummary(orgId);
@@ -114,12 +126,13 @@ class CommandCenterService {
 
             // Action: Suggest Continue Yesterday
             const yesterdayWorkersForProject = yesterdayEntries.filter(e => e.project_id === project.id);
-            if (!projectsWithEntryToday.has(project.id) && yesterdayWorkersForProject.length > 0) {
+            const yesterdayCount = new Set(yesterdayWorkersForProject.map(e => e.labourer_id)).size;
+            if (!projectsWithEntryToday.has(project.id) && yesterdayCount > 0) {
                 actions.push({
                     id: `continue-yesterday-${project.id}`,
                     type: 'suggestion',
                     title: `Continue Yesterday: ${project.name}`,
-                    description: `5 labourers worked here yesterday. Copy list and resume?`,
+                    description: `${yesterdayCount} ${yesterdayCount === 1 ? 'labourer' : 'labourers'} worked here yesterday. Copy list and resume?`,
                     actionUrl: `/group-work-entry?project_id=${project.id}&source=yesterday`,
                     icon: 'ClipboardList'
                 });
@@ -239,16 +252,23 @@ class CommandCenterService {
     _calculateProjectStatus(projects = [], todayEntries = []) {
         return projects.map(p => {
             const siteEntries = todayEntries.filter(e => e.project_id === p.id);
+            const uniqueWorkersMap = new Map();
+            siteEntries.forEach(e => {
+                if (e.labourer_id && !uniqueWorkersMap.has(e.labourer_id)) {
+                    uniqueWorkersMap.set(e.labourer_id, {
+                        id: e.labourer?.id || e.labourer_id,
+                        name: e.labourer?.name || 'Worker',
+                        role: e.labourer?.trade || e.labourer?.role || 'Worker'
+                    });
+                }
+            });
+            const activeLabourers = Array.from(uniqueWorkersMap.values());
             return {
                 id: p.id,
                 name: p.name,
                 progress: p.progress_percent || 0,
-                activeLabour: siteEntries.length,
-                active_labourers: siteEntries.map(e => ({
-                    id: e.labourer?.id,
-                    name: e.labourer?.name,
-                    role: e.labourer?.trade || e.labourer?.role || 'Worker'
-                })),
+                activeLabour: activeLabourers.length,
+                active_labourers: activeLabourers,
                 status: p.status,
                 health: p.health_status,
                 efficiency: this._calculateEfficiency(p)
@@ -292,14 +312,23 @@ class CommandCenterService {
 
         const topDebts = [];
         if (labourers) {
-            // We use a simplified calculation for the dashboard
-            const { data: allWork } = await supabase.from('work_entries').select('labourer_id, amount').eq('organization_id', orgId).in('status', ['approved', 'paid']);
-            const { data: allPay } = await supabase.from('payments').select('labourer_id, amount').eq('organization_id', orgId).eq('status', 'paid');
+            const [{ data: allWork }, { data: allPay }] = await Promise.all([
+                supabase.from('work_entries').select('labourer_id, amount').eq('organization_id', orgId).in('status', ['approved', 'paid']).eq('is_deleted', false),
+                supabase.from('payments').select('*').eq('organization_id', orgId).eq('status', 'paid')
+            ]);
+
+            const earnedMap = new Map();
+            (allWork || []).forEach(w => {
+                earnedMap.set(w.labourer_id, (earnedMap.get(w.labourer_id) || 0) + (Number(w.amount) || 0));
+            });
+
+            const paidMap = new Map();
+            (allPay || []).filter(p => p.is_deleted !== true).forEach(p => {
+                paidMap.set(p.labourer_id, (paidMap.get(p.labourer_id) || 0) + (Number(p.amount) || 0));
+            });
 
             labourers.forEach(l => {
-                const earned = (allWork || []).filter(w => w.labourer_id === l.id).reduce((s, w) => s + Number(w.amount), 0);
-                const paid = (allPay || []).filter(p => p.labourer_id === l.id).reduce((s, p) => s + Number(p.amount), 0);
-                const balance = earned - paid;
+                const balance = (earnedMap.get(l.id) || 0) - (paidMap.get(l.id) || 0);
                 if (balance > 0) {
                     topDebts.push({ name: l.name, balance });
                 }
@@ -315,9 +344,7 @@ class CommandCenterService {
     }
 
     _getYesterdayDate() {
-        const d = new Date();
-        d.setDate(d.getDate() - 1);
-        return d.toISOString().split('T')[0];
+        return getISTDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
     }
 
     _calculateTrends(todayEntries = [], yesterdayEntries = []) {
@@ -338,13 +365,11 @@ class CommandCenterService {
     }
 
     async _calculateWeeklySummary(orgId) {
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const startDate = sevenDaysAgo.toISOString().split('T')[0];
+        const startDate = getISTDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
 
         const { data: entries } = await supabase
             .from('work_entries')
-            .select('*, project:projects(name)')
+            .select('date, meters, work_done, amount, project:projects(name)')
             .eq('organization_id', orgId)
             .gte('date', startDate)
             .eq('is_deleted', false);
@@ -354,13 +379,11 @@ class CommandCenterService {
         const totalWork = entries.reduce((sum, e) => sum + Number(e.meters || e.work_done || 0), 0);
         const totalPayments = entries.reduce((sum, e) => sum + Number(e.amount || 0), 0);
 
-        // Daily Trend Aggregation
         const trendMap = {};
         for (let i = 0; i < 7; i++) {
-            const d = new Date();
-            d.setDate(d.getDate() - i);
-            const dateStr = d.toISOString().split('T')[0];
-            const label = d.toLocaleDateString('en-US', { weekday: 'short' });
+            const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+            const dateStr = getISTDateString(d);
+            const label = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'Asia/Kolkata' });
             trendMap[dateStr] = { day: label, work: 0 };
         }
 
@@ -372,7 +395,6 @@ class CommandCenterService {
 
         const weeklyTrend = Object.values(trendMap).reverse();
 
-        // Find Best Project
         const projectWork = {};
         entries.forEach(e => {
             const name = e.project?.name || 'Unknown';
@@ -386,7 +408,6 @@ class CommandCenterService {
             totalPayments,
             bestProject: bestProjectName,
             period: 'Last 7 Days',
-            rawEntries: entries,
             weeklyTrend
         };
     }
@@ -440,9 +461,7 @@ class CommandCenterService {
     }
 
     async _calculateSupervisorStats(orgId) {
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const startDate = sevenDaysAgo.toISOString().split('T')[0];
+        const startDate = getISTDateString(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
 
         const { data: entries } = await supabase
             .from('work_entries')

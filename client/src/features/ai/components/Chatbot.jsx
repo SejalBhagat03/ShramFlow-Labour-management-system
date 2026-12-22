@@ -20,6 +20,7 @@ import { cn } from '@/features/shared/utils/utils';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { supabase } from '@/api/supabase';
+import { API_BASE } from '@/api/api';
 
 const STORAGE_KEY = 'shramflow_chat_history';
 const VOICE_ENABLED_KEY = 'shramflow_voice_enabled';
@@ -212,8 +213,6 @@ export const Chatbot = () => {
       recognition.continuous = false;
       recognition.interimResults = true;
       recognition.lang = lang === 'hi' ? 'hi-IN' : 'en-US';
-      // Enable both languages for auto-detection
-      recognition.lang = 'hi-IN';
 
       recognition.onstart = () => {
         setIsListening(true);
@@ -285,7 +284,7 @@ export const Chatbot = () => {
       const {
         data: { session },
       } = await supabase.auth.getSession();
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL}/api/chat`, {
+      const response = await fetch(`${API_BASE}/api/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -347,7 +346,7 @@ export const Chatbot = () => {
       {
         id: 'greeting',
         role: 'assistant',
-        content: t.greeting,
+        content: t('chatGreeting'),
         timestamp: new Date(),
       },
     ]);
@@ -558,7 +557,7 @@ export const Chatbot = () => {
               ref={inputRef}
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              onKeyPress={handleKeyPress}
+              onKeyDown={handleKeyPress}
               placeholder={isListening ? t('speakNow') : t('chatPlaceholder')}
               disabled={isLoading}
               className="flex-1 rounded-full bg-muted border-0 h-12 text-base px-5"

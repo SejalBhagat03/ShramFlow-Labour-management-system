@@ -28,6 +28,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { generateWhatsAppLink, whatsappTemplates } from '@/features/shared/utils/whatsapp';
+import { getISTDateString } from '@/features/shared/utils/utils';
 import { ImageUpload } from '@/components/ui/ImageUpload';
 import { Camera } from 'lucide-react';
 
@@ -61,7 +62,7 @@ export const WorkEntryModal = ({ isOpen, onClose, labourers, projects, onSave, i
   const [formData, setFormData] = useState({
     labourer_id: '',
     project_id: '',
-    date: new Date().toISOString().split('T')[0],
+    date: getISTDateString(),
     task_type: '',
     meters: undefined,
     hours: undefined,
@@ -80,7 +81,7 @@ export const WorkEntryModal = ({ isOpen, onClose, labourers, projects, onSave, i
       setFormData({
         labourer_id: '',
         project_id: '',
-        date: new Date().toISOString().split('T')[0],
+        date: getISTDateString(),
         task_type: '',
         meters: undefined,
         hours: undefined,

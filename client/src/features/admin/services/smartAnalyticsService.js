@@ -1,4 +1,5 @@
 import { supabase } from '@/api/supabase';
+import { getISTDateString } from '@/features/shared/utils/utils';
 
 /**
  * SmartAnalyticsService
@@ -25,7 +26,7 @@ export const smartAnalyticsService = {
 
         // 2. Submission speed (Same day submission)
         const entryDate = entry.date;
-        const today = new Date().toISOString().split('T')[0];
+        const today = getISTDateString();
         if (entryDate === today) {
             score += 10;
         }

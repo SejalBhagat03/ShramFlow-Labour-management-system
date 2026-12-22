@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { offlineStorage } from '@/features/work/services/offlineStorage';
 import { voiceService } from '@/features/ai/services/voiceService';
 import { useToast } from '@/features/shared/hooks/use-toast';
@@ -8,6 +8,7 @@ import { useToast } from '@/features/shared/hooks/use-toast';
  */
 export const useOfflineSync = () => {
     const { toast } = useToast();
+    const isSyncingRef = useRef(false);
     const [state, setState] = useState({
         isOnline: navigator.onLine,
         pendingCount: 0,
@@ -16,7 +17,6 @@ export const useOfflineSync = () => {
         pendingClaims: [],
     });
 
-    // Update state from storage
     const updateState = useCallback(async () => {
         const counts = await offlineStorage.getCounts();
         const pending = await offlineStorage.getPendingClaims();
@@ -30,9 +30,10 @@ export const useOfflineSync = () => {
         }));
     }, []);
 
-    // Manual sync trigger
+    // Stable sync callback using ref guard so event listeners don't churn on every sync
     const syncNow = useCallback(async () => {
-        if (state.isSyncing) return;
+        if (isSyncingRef.current) return;
+        isSyncingRef.current = true;
 
         setState(prev => ({ ...prev, isSyncing: true }));
 
@@ -55,10 +56,11 @@ export const useOfflineSync = () => {
                 variant: 'destructive',
             });
         } finally {
+            isSyncingRef.current = false;
             setState(prev => ({ ...prev, isSyncing: false }));
             updateState();
         }
-    }, [state.isSyncing, toast, updateState]);
+    }, [toast, updateState]);
 
     // Subscribe to storage changes
     useEffect(() => {

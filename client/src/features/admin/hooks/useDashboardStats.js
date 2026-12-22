@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '@/api/supabase';
 import { useAuth } from '@/features/auth/hooks/useAuth';
+import { getISTDateString } from '@/features/shared/utils/utils';
 import { format } from 'date-fns';
 
 export const useDashboardStats = (range = 'week') => {
@@ -33,20 +34,18 @@ export const useDashboardStats = (range = 'week') => {
                 };
             }
 
-            const today = new Date().toISOString().split('T')[0];
+            const today = getISTDateString();
 
-            const todayStart = new Date();
-            todayStart.setHours(0, 0, 0, 0);
-            const todayEnd = new Date();
-            todayEnd.setHours(23, 59, 59, 999);
-
-            // Fetch primary data with individual error handling to prevent total failure
+            // Fetch primary data and fail visibly on core errors instead of masking with zeros
             const fetchLabourers = async () => {
                 const { data, error } = await supabase
                     .from('labourers')
                     .select('id, name, status, trust_score')
                     .eq('organization_id', user.organization_id);
-                if (error) return [];
+                if (error) {
+                    console.warn('[useDashboardStats] Labourers fetch error:', error.message);
+                    throw error;
+                }
                 return data || [];
             };
 
@@ -56,7 +55,10 @@ export const useDashboardStats = (range = 'week') => {
                     .select('amount, status')
                     .eq('status', 'unpaid')
                     .eq('organization_id', user.organization_id);
-                if (error) return [];
+                if (error) {
+                    console.warn('[useDashboardStats] Payments fetch error:', error.message);
+                    return [];
+                }
                 return data || [];
             };
 
@@ -69,7 +71,10 @@ export const useDashboardStats = (range = 'week') => {
                 .order('date', { ascending: false })
                 .limit(500);
 
-                if (error) return [];
+                if (error) {
+                    console.warn('[useDashboardStats] Work entries fetch error:', error.message);
+                    throw error;
+                }
                 return data || [];
             };
 
@@ -129,13 +134,14 @@ export const useDashboardStats = (range = 'week') => {
             const lastNDays = [...Array(getDaysCount())].map((_, i) => {
                 const d = new Date();
                 d.setDate(d.getDate() - i);
-                return d.toISOString().split('T')[0];
+                return getISTDateString(d);
             }).reverse();
 
+            const chartLabelFormat = range === 'week' ? 'EEE' : 'MMM d';
             const productivityData = lastNDays.map(date => {
                 const dayEntries = allWork.filter(w => w.date && w.date.toString().substring(0, 10) === date);
                 return {
-                    name: format(new Date(date), 'EEE'),
+                    name: format(new Date(`${date}T00:00:00`), chartLabelFormat),
                     meters: dayEntries.reduce((sum, e) => sum + (Number(e.meters) || 0), 0),
                     hours: dayEntries.reduce((sum, e) => sum + (Number(e.hours) || 0), 0),
                     amount: dayEntries.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
@@ -193,6 +199,7 @@ export const useDashboardStats = (range = 'week') => {
         activeLabourers: 0,
 
         pendingPayments: 0,
+        pendingApprovals: 0,
         pendingAmount: 0,
         flaggedEntries: 0,
         totalMetersToday: 0,

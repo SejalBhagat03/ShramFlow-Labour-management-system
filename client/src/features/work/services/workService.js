@@ -10,7 +10,7 @@ export const workService = {
     /**
      * Fetch work entries for a specific labourer
      * @param {string} labourerId
-     * @returns {Promise<WorkEntry[]>}
+     * @returns {Promise<{ data: WorkEntry[], pagination: Object }>}
      */
     async getWorkEntries(labourerId, organizationId, page = 1, limit = 10, status, search = '') {
         const { data: { session } } = await supabase.auth.getSession();
@@ -59,10 +59,9 @@ export const workService = {
      */
     async createWorkEntry(entryData) {
         if (!navigator.onLine) {
-            // Lazy import to prevent circular dependency
             const { offlineSyncService } = await import('./offlineSyncService');
-            await offlineSyncService.enqueueWorkEntry(entryData);
-            return new WorkEntry({ ...entryData, id: 'offline-' + Date.now(), status: 'pending' });
+            const offlineId = await offlineSyncService.enqueueWorkEntry(entryData);
+            return new WorkEntry({ ...entryData, id: offlineId, status: 'pending' });
         }
 
         const { data: { session } } = await supabase.auth.getSession();
@@ -82,7 +81,7 @@ export const workService = {
         });
 
         if (!response.ok) {
-            const error = await response.json();
+            const error = await response.json().catch(() => ({}));
             throw new Error(error.error || 'Failed to create work entry');
         }
         const data = await response.json();
@@ -96,11 +95,9 @@ export const workService = {
      */
     async createBulkWorkEntries(entriesData) {
         if (!navigator.onLine) {
-            const queue = JSON.parse(localStorage.getItem('shramflow_offline_queue') || '[]');
-            queue.push({ type: 'bulk', data: entriesData, timestamp: Date.now() });
-            localStorage.setItem('shramflow_offline_queue', JSON.stringify(queue));
-            
-            return entriesData.map(e => new WorkEntry({ ...e, id: 'offline-' + Date.now(), status: 'pending' }));
+            const { offlineSyncService } = await import('./offlineSyncService');
+            const batchId = await offlineSyncService.enqueueBulkWorkEntries(entriesData);
+            return entriesData.map((e, idx) => new WorkEntry({ ...e, id: `${batchId}-${idx}`, status: 'pending' }));
         }
 
         const { data: { session } } = await supabase.auth.getSession();
@@ -120,7 +117,7 @@ export const workService = {
         });
 
         if (!response.ok) {
-            const error = await response.json();
+            const error = await response.json().catch(() => ({}));
             if (import.meta.env.DEV) console.error('[WorkService] Bulk insert failed:', error);
             throw new Error(error.error || 'Failed to save bulk entries');
         }
@@ -135,6 +132,9 @@ export const workService = {
     async undoLastEntry() {
         const { data: { session } } = await supabase.auth.getSession();
         const token = session?.access_token;
+        if (!token) {
+            throw new Error("Authentication token required to undo work entry");
+        }
 
         const response = await fetch(`${API_BASE}/api/work/undo`, {
             method: 'POST',
@@ -145,7 +145,7 @@ export const workService = {
         });
 
         if (!response.ok) {
-            const error = await response.json();
+            const error = await response.json().catch(() => ({}));
             throw new Error(error.error || 'Undo failed');
         }
 
@@ -153,30 +153,13 @@ export const workService = {
     },
 
     /**
-     * Sync any pending offline entries from localStorage
+     * Sync any pending offline entries via the unified IndexedDB queue
      */
     async syncOfflineEntries() {
-        if (!navigator.onLine) return;
-
-        const queue = JSON.parse(localStorage.getItem('shramflow_offline_queue') || '[]');
-        if (queue.length === 0) return;
-        const remainingQueue = [];
-
-        for (const item of queue) {
-            try {
-                if (item.type === 'bulk') {
-                    await this.createBulkWorkEntries(item.data);
-                } else {
-                    await this.createWorkEntry(item.data);
-                }
-            } catch (err) {
-                console.error('[OfflineSync] Item sync failed:', err);
-                remainingQueue.push(item);
-            }
-        }
-
-        localStorage.setItem('shramflow_offline_queue', JSON.stringify(remainingQueue));
-        return remainingQueue.length === 0;
+        if (!navigator.onLine) return false;
+        const { offlineSyncService } = await import('./offlineSyncService');
+        const result = await offlineSyncService.syncQueue();
+        return result.remaining === 0 && result.failed === 0;
     },
 
     /**
@@ -328,7 +311,16 @@ export const workService = {
      * @returns {Promise<string>} The public URL of the uploaded image
      */
     async uploadFile(file, userId, type) {
-        const fileExt = file.name.split('.').pop();
+        if (!file || !file.type?.startsWith('image/')) {
+            throw new Error('Only image files are allowed for work evidence');
+        }
+        const MAX_SIZE_BYTES = 10 * 1024 * 1024;
+        if (file.size > MAX_SIZE_BYTES) {
+            throw new Error('Image size must be 10 MB or smaller');
+        }
+        const extMap = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic' };
+        const namePart = file.name && file.name.includes('.') ? file.name.split('.').pop().toLowerCase() : '';
+        const fileExt = extMap[file.type] || namePart || 'jpg';
         const fileName = `${userId}/${type}_${Date.now()}.${fileExt}`;
         const filePath = fileName;
 

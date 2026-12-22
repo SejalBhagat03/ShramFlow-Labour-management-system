@@ -3,8 +3,8 @@ const router = express.Router();
 const workController = require('../controllers/workController');
 const { protect, authorize } = require('../middlewares/authMiddleware');
 
-router.get('/', protect, authorize(['supervisor']), workController.getAllWorkEntries);
-router.post('/', protect, authorize(['supervisor']), workController.createWorkEntry);
+router.get('/', protect, authorize(['supervisor', 'labour']), workController.getAllWorkEntries);
+router.post('/', protect, authorize(['supervisor', 'labour']), workController.createWorkEntry);
 router.post('/bulk', protect, authorize(['supervisor']), workController.bulkCreateWorkEntries);
 router.post('/undo', protect, authorize(['supervisor']), workController.undoLastEntry);
 router.get('/export-weekly', protect, authorize(['supervisor']), workController.exportWeeklyReport);

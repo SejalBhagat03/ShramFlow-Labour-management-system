@@ -2,6 +2,9 @@ import { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/features/auth/hooks/useAuth';
 import { AppLayout } from '@/layouts/AppLayout';
+import { PageHeader } from '@/features/shared/components/PageHeader';
+import { getISTDateString } from '@/features/shared/utils/utils';
+import { toast } from 'sonner';
 import { useLabourers } from '@/features/workforce/hooks/useLabourers';
 import { Button } from '@/components/ui/button';
 import { 
@@ -118,36 +121,65 @@ const Labourers = () => {
         setIsAddModalOpen(true);
     };
 
+    const handleExportCSV = () => {
+        if (!labourers || labourers.length === 0) {
+            toast.info('No labourers available to export.');
+            return;
+        }
+        const escapeCell = (value) => {
+            let str = value === null || value === undefined ? '' : String(value);
+            if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+            return `"${str.replace(/"/g, '""')}"`;
+        };
+        const rows = [
+            ['Name', 'Phone', 'Role', 'Daily Rate', 'Rate Per Meter', 'Status'].map(escapeCell).join(','),
+            ...labourers.map((l) =>
+                [l.name, l.phone, l.role, l.daily_rate, l.rate_per_meter, l.status].map(escapeCell).join(',')
+            ),
+        ];
+        const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `labourers-${getISTDateString()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        toast.success('Labourer list exported.');
+    };
+
     return (
         <AppLayout>
             <div className="space-y-8 animate-fade-in pb-12">
-                {/* 🎯 Premium Header */}
-                <div className="premium-header relative">
-                    <div className="relative z-10">
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-emerald-200/50 backdrop-blur-md animate-slide-down">
-                            <Users className="h-3 w-3" />
-                            Workforce Management
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            Our <span className="text-emerald-600">Labourers</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <Activity className="h-4 w-4 text-emerald-500" />
-                            {pagination.total || 0} Registered Personnel • {stats.activeCount} Currently Active
-                        </p>
-                    </div>
-                    
-                    <div className="flex items-center gap-3 animate-slide-up">
-                        <Button variant="outline" className="rounded-2xl h-11 px-6 font-black text-[10px] uppercase tracking-widest border-slate-200 hover:bg-slate-50 shadow-sm active:scale-95 transition-all">
-                            <Download className="h-4 w-4 mr-2 text-emerald-600" />
-                            Export
-                        </Button>
-                        <Button onClick={openAddModal} className="bg-slate-900 hover:bg-slate-800 text-white font-black h-11 px-6 rounded-2xl shadow-lg active:scale-95 transition-all text-[10px] uppercase tracking-widest">
-                            <Plus className="h-4 w-4 mr-2" />
-                            Add Labourer
-                        </Button>
-                    </div>
-                </div>
+                <PageHeader
+                    eyebrow="Workforce Management"
+                    eyebrowIcon={Users}
+                    title="Our"
+                    accent="Labourers"
+                    description={`${pagination.total || 0} Registered Personnel • ${stats.activeCount} Currently Active`}
+                    descriptionIcon={Activity}
+                    actions={
+                        <>
+                            <Button
+                                variant="outline"
+                                onClick={handleExportCSV}
+                                disabled={!labourers || labourers.length === 0}
+                                className="rounded-2xl h-11 px-6 font-black text-[10px] uppercase tracking-widest border-border hover:bg-muted/60 shadow-sm active:scale-95 transition-all"
+                            >
+                                <Download className="h-4 w-4 mr-2 text-primary" />
+                                Export
+                            </Button>
+                            <Button
+                                onClick={openAddModal}
+                                className="bg-primary hover:bg-primary/90 text-primary-foreground font-black h-11 px-6 rounded-2xl shadow-glow-sm active:scale-95 transition-all text-[10px] uppercase tracking-widest"
+                            >
+                                <Plus className="h-4 w-4 mr-2" />
+                                Add Labourer
+                            </Button>
+                        </>
+                    }
+                />
 
                 {/* Stats */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 animate-slide-up">

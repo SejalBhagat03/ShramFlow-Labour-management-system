@@ -2,14 +2,15 @@ const supabase = require('../config/supabase');
 
 /**
  * authMiddleware
- * Verifies the Supabase JWT from the Authorization header
- * and fetches the user's organization_id.
+ * Verifies the Supabase JWT from the Authorization header and resolves
+ * organization_id and roles strictly from server-controlled database tables.
+ * NEVER trusts user-writable auth.user_metadata for authorization or tenant scoping.
  */
 exports.protect = async (req, res, next) => {
     try {
         let token;
-        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-            token = req.headers.authorization.split(' ')[1];
+        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+            token = req.headers.authorization.slice(7).trim();
         }
 
         if (!token) {
@@ -20,96 +21,103 @@ exports.protect = async (req, res, next) => {
         const { data: { user }, error: authError } = await supabase.auth.getUser(token);
 
         if (authError || !user) {
-            return res.status(401).json({ error: 'Not authorized, invalid token', message: authError?.message });
+            return res.status(401).json({ error: 'Not authorized, invalid token' });
         }
 
-        // 2. Fetch user profile to get organization_id
-        const { data: profile, error: profileError } = await supabase
-            .from('profiles')
-            .select('organization_id')
-            .eq('user_id', user.id)
-            .maybeSingle();
+        // 2. Fetch profile (organization_id) and roles from trusted DB tables in parallel
+        const [profileResult, rolesResult] = await Promise.all([
+            supabase
+                .from('profiles')
+                .select('organization_id')
+                .eq('user_id', user.id)
+                .maybeSingle(),
+            supabase
+                .from('user_roles')
+                .select('role')
+                .eq('user_id', user.id)
+        ]);
 
-        if (profileError) {
-            console.error('[AuthMiddleware] Profile fetch error:', profileError.message);
-            // Don't block here, try to use metadata next
+        if (profileResult.error) {
+            console.error('[AuthMiddleware] Profile fetch error:', profileResult.error.message);
+            return res.status(500).json({ error: 'Failed to load user profile' });
         }
 
-        // Attach user
-        req.user = user;
-        
-        // 3. Resolve Organization ID (Deterministic & Secure)
-        const userRole = user.user_metadata?.role || profile?.role;
-        let orgId = profile?.organization_id || user.user_metadata?.organization_id;
+        if (rolesResult.error) {
+            console.error('[AuthMiddleware] Roles fetch error:', rolesResult.error.message);
+            return res.status(500).json({ error: 'Failed to load user roles' });
+        }
 
-        // Logic: ONLY superadmins can override the organization context via headers
-        if (userRole === 'superadmin') {
+        const roles = (rolesResult.data || []).map(r => r.role).filter(Boolean);
+        const isSuperAdmin = roles.includes('superadmin');
+
+        // 3. Resolve organization_id strictly from DB (superadmin may override via header/query)
+        let orgId = profileResult.data?.organization_id || null;
+
+        if (isSuperAdmin) {
             const requestedOrgId = req.headers['x-organization-id'] || req.query.organization_id;
-            if (requestedOrgId) {
-                orgId = requestedOrgId;
+            if (requestedOrgId && requestedOrgId !== 'null' && requestedOrgId !== 'undefined') {
+                orgId = String(requestedOrgId);
             }
         }
 
-        // 4. Verification Check
-        if (!orgId || orgId === 'null' || orgId === 'undefined') {
-            // Last resort for legacy/migration: Try to find any associated organization
-            const { data: fallbackOrg } = await supabase
-                .from('organizations')
-                .select('id')
-                .order('created_at', { ascending: true })
-                .limit(1)
-                .maybeSingle();
-            
-            orgId = fallbackOrg?.id || null;
+        // 4. Fail closed: never assign a user to an arbitrary/oldest organization
+        if ((!orgId || orgId === 'null' || orgId === 'undefined') && !isSuperAdmin) {
+            return res.status(403).json({ error: 'User is not assigned to a valid organization' });
         }
 
-        req.orgId = orgId;
-        req.userRole = userRole; // Bonus: Attach role for downstream logic
+        req.user = user;
+        req.userRoles = roles;
+        req.isSuperAdmin = isSuperAdmin;
+        req.userRole = isSuperAdmin ? 'superadmin' : (roles[0] || null);
+        req.orgId = orgId && orgId !== 'null' && orgId !== 'undefined' ? orgId : null;
 
         next();
     } catch (error) {
-        console.error('Auth Middleware Critical Error:', error);
-        res.status(401).json({ error: 'Not authorized', message: error.message });
+        console.error('[AuthMiddleware] Critical error:', error.message);
+        res.status(401).json({ error: 'Not authorized' });
     }
 };
 
 /**
  * authorize
- * Middleware to restrict access based on user roles
+ * Restricts access strictly based on roles stored in public.user_roles.
  * @param {string[]} roles - Array of allowed roles
  */
 exports.authorize = (roles) => {
     return async (req, res, next) => {
         try {
-            // ALWAYS ALLOW SUPERADMIN
-            const metadataRole = req.user.user_metadata?.role;
-            if (metadataRole === 'superadmin') {
+            if (!req.user?.id) {
+                return res.status(401).json({ error: 'Not authorized' });
+            }
+
+            let userRoles = Array.isArray(req.userRoles) ? req.userRoles : null;
+            if (!userRoles) {
+                const { data, error } = await supabase
+                    .from('user_roles')
+                    .select('role')
+                    .eq('user_id', req.user.id);
+
+                if (error) {
+                    console.error('[Authorize] Role fetch error:', error.message);
+                    return res.status(500).json({ error: 'Failed to verify user role' });
+                }
+
+                userRoles = (data || []).map(r => r.role).filter(Boolean);
+                req.userRoles = userRoles;
+            }
+
+            if (userRoles.includes('superadmin')) {
                 return next();
             }
 
-            // First check user metadata for role to avoid DB hit if possible or if DB is slow
-            if (roles.includes(metadataRole)) {
-                return next();
-            }
-
-            const { data, error } = await supabase
-                .from('user_roles')
-                .select('role')
-                .eq('user_id', req.user.id)
-                .in('role', roles)
-                .maybeSingle();
-
-            if (error) {
-                console.error('[Authorize] Role fetch error:', error.message);
-            }
-
-            if (!data && !roles.includes(metadataRole)) {
-                return res.status(403).json({ error: `User role is not authorized to access this route` });
+            const hasAllowedRole = userRoles.some(r => roles.includes(r));
+            if (!hasAllowedRole) {
+                return res.status(403).json({ error: 'User role is not authorized to access this route' });
             }
 
             next();
         } catch (error) {
-            console.error('Authorize Middleware Error:', error);
+            console.error('[Authorize] Error:', error.message);
             res.status(403).json({ error: 'Forbidden' });
         }
     };
@@ -117,29 +125,12 @@ exports.authorize = (roles) => {
 
 /**
  * checkPermission
- * Middleware to restrict access based on specific permissions
- * @param {string} permission - The permission string to check
+ * Fails closed because calling auth.uid()-based RPCs with the service role key returns NULL.
+ * Pass explicit DB role checks via authorize() instead.
  */
 exports.checkPermission = (permission) => {
-    return async (req, res, next) => {
-        try {
-            // Check if user has the specific permission through any of their roles
-            const { data, error } = await supabase
-                .rpc('user_has_permission', { p_permission: permission });
-
-            if (error) {
-                console.error('[CheckPermission] Error:', error.message);
-                return res.status(500).json({ error: 'Permission check failed' });
-            }
-
-            if (!data) {
-                return res.status(403).json({ error: `Not authorized: Missing permission '${permission}'` });
-            }
-
-            next();
-        } catch (error) {
-            console.error('CheckPermission Middleware Error:', error);
-            res.status(403).json({ error: 'Forbidden' });
-        }
+    return (req, res) => {
+        console.error(`[CheckPermission] Denied '${permission}': service-role RPC cannot resolve auth.uid(). Use authorize() instead.`);
+        return res.status(403).json({ error: `Not authorized: Missing permission '${permission}'` });
     };
 };

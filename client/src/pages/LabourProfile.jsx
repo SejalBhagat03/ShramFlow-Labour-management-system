@@ -31,7 +31,7 @@ import { labourerService } from '@/features/workforce/services/labourerService';
 import { LabourLedger } from '@/features/workforce/components/LabourLedger';
 import { TrustScoreBadge } from '@/features/workforce/components/TrustScoreBadge';
 import { cn } from '@/features/shared/utils/utils';
-import { useLabourers } from '@/features/workforce/hooks/useLabourers';
+import { useLabourers, useLabourBalance, useLabourStats } from '@/features/workforce/hooks/useLabourers';
 import { generateWhatsAppLink, whatsappTemplates } from '@/features/shared/utils/whatsapp';
 
 import { WhatsAppIcon } from '@/components/icons/WhatsAppIcon';
@@ -41,11 +41,11 @@ const LabourProfile = () => {
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
-  const { getLabourBalance, getLabourStats, deleteLabourer } = useLabourers();
+  const { deleteLabourer } = useLabourers();
 
-  // New Reactive Queries
-  const balanceQuery = getLabourBalance(id);
-  const statsQuery = getLabourStats(id);
+  // Reactive queries
+  const balanceQuery = useLabourBalance(id);
+  const statsQuery = useLabourStats(id);
 
   const [labour, setLabour] = useState(null);
   const [workHistory, setWorkHistory] = useState([]);

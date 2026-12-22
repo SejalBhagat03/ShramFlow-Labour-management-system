@@ -12,6 +12,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Loader2, History, User, Activity, Clock, ShieldCheck, Terminal } from "lucide-react";
 import { AppLayout } from "@/layouts/AppLayout";
+import { PageHeader } from "@/features/shared/components/PageHeader";
 import { useAuth } from "@/features/auth/hooks/useAuth";
 import { supabase } from "@/api/supabase";
 import { API_BASE } from "@/api/api";
@@ -63,7 +64,7 @@ const AuditLog = () => {
                 "px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border whitespace-nowrap",
                 variants[action] || 'bg-slate-50 text-slate-600 border-slate-100'
             )}>
-                {action.replace(/_/g, ' ')}
+                {(action || 'UNKNOWN').replace(/_/g, ' ')}
             </span>
         );
     };
@@ -71,22 +72,14 @@ const AuditLog = () => {
     return (
         <AppLayout>
             <div className="space-y-8 animate-fade-in pb-12">
-                {/* 🎯 Premium Header */}
-                <div className="premium-header relative">
-                    <div>
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-500/10 text-slate-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-slate-200/50 backdrop-blur-md">
-                            <Terminal className="h-3 w-3" />
-                            System Governance
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            Audit <span className="text-slate-500">Trail</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                            Monitoring sensitive operations and administrative changes.
-                        </p>
-                    </div>
-                </div>
+                <PageHeader
+                    eyebrow="System Governance"
+                    eyebrowIcon={Terminal}
+                    title="Audit"
+                    accent="Trail"
+                    description="Monitoring sensitive operations and administrative changes."
+                    descriptionIcon={ShieldCheck}
+                />
 
                 {/* Summary Cards (Simulated/Placeholders for look) */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

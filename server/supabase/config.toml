@@ -1,7 +1,4 @@
 project_id = "uetdbfburytdoyrmnkxz"
 
-[functions.chat]
-verify_jwt = false
-
 [functions.create-labour-user]
 verify_jwt = false

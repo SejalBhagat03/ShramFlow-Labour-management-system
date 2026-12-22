@@ -1,6 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppLayout } from '@/layouts/AppLayout';
+import { PageHeader } from '@/features/shared/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { 
@@ -49,39 +50,28 @@ const SupervisorDashboardV2 = () => {
     return (
         <AppLayout>
             <div className="space-y-8 pb-12 animate-fade-in">
-                {/* 🎯 Premium Header */}
-                <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 relative">
-                    <div className="relative z-10">
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-emerald-200/50 backdrop-blur-md animate-slide-down">
-                            <span className="relative flex h-2 w-2">
-                                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-                            </span>
-                            Live Site Intelligence
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            Today's <span className="text-emerald-600">Overview</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <Calendar className="h-4 w-4 text-emerald-500" />
-                            {new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })} • Shift: Daytime
-                        </p>
-                    </div>
-                    
-                    <div className="flex items-center gap-3 animate-slide-up">
-                        <div className="hidden md:flex flex-col items-end mr-4">
-                            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">System Status</span>
-                            <span className="text-xs font-bold text-emerald-600">All Nodes Operational</span>
-                        </div>
-                        <Button 
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold h-11 px-6 rounded-2xl shadow-glow hover:shadow-glow-sm transition-all"
-                            onClick={() => navigate('/work-entries')}
-                        >
-                            <Plus className="h-4 w-4 mr-2" />
-                            New Record
-                        </Button>
-                    </div>
-                </div>
+                <PageHeader
+                    eyebrow="Live Site Intelligence"
+                    title="Today's"
+                    accent="Overview"
+                    description={`${new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })} • Shift: Daytime`}
+                    descriptionIcon={Calendar}
+                    actions={
+                        <>
+                            <div className="hidden md:flex flex-col items-end mr-2">
+                                <span className="section-label">System Status</span>
+                                <span className="text-xs font-bold text-primary">All Nodes Operational</span>
+                            </div>
+                            <Button
+                                className="bg-primary hover:bg-primary/90 text-primary-foreground font-bold h-11 px-6 rounded-2xl shadow-glow hover:shadow-glow-sm transition-all"
+                                onClick={() => navigate('/work-entries')}
+                            >
+                                <Plus className="h-4 w-4 mr-2" />
+                                New Record
+                            </Button>
+                        </>
+                    }
+                />
 
                 {/* 🔝 1. Summary Cards (Meaningful Metrics) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

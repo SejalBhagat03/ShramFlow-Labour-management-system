@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { AppLayout } from "@/layouts/AppLayout";
 import { useDailyLogs, useDailyLogCounts } from "@/features/work/hooks/useDailyLogs";
@@ -43,7 +44,8 @@ import {
     IndianRupee,
     Users
 } from "lucide-react";
-import { cn } from "@/features/shared/utils/utils";
+import { cn, getISTDateString } from "@/features/shared/utils/utils";
+import { toast } from "sonner";
 import { format, addDays, subDays, isSameDay } from "date-fns";
 
 import { useQuery } from "@tanstack/react-query";
@@ -51,6 +53,7 @@ import { supabase } from "@/api/supabase";
 
 const DailyLogs = () => {
     const { t, i18n } = useTranslation();
+    const navigate = useNavigate();
     const lang = i18n.language;
 
     const logTypes = [
@@ -72,7 +75,7 @@ const DailyLogs = () => {
     const { logCountsByDate } = useDailyLogCounts(calendarMonth);
 
     const [formData, setFormData] = useState({
-        date: new Date().toISOString().split("T")[0],
+        date: getISTDateString(),
         title: "",
         description: "",
         image_url: "",
@@ -80,14 +83,14 @@ const DailyLogs = () => {
     });
 
     // 3-in-1 Connection: Fetch Work Entries for this day to show a summary
+    const selectedDateStr = getISTDateString(selectedDate);
     const { data: workEntries = [], isLoading: isLoadingEntries } = useQuery({
-        queryKey: ['work_entries_summary', selectedDate.toISOString().split('T')[0]],
+        queryKey: ['work_entries_summary', selectedDateStr],
         queryFn: async () => {
-            const dateStr = selectedDate.toISOString().split('T')[0];
             const { data, error } = await supabase
                 .from('work_entries')
                 .select('*, labourers(name), projects(name)')
-                .eq('date', dateStr)
+                .eq('date', selectedDateStr)
                 .neq('status', 'rejected');
             if (error) throw error;
             return data;
@@ -114,7 +117,8 @@ const DailyLogs = () => {
             const url = await uploadImage(file);
             setFormData({ ...formData, image_url: url });
         } catch (error) {
-            if (import.meta.env.DEV) console.error("Upload failed:", error);
+            console.error("Upload failed:", error);
+            toast.error(error?.message || "Image upload failed. Please try again.");
         } finally {
             setIsUploading(false);
         }
@@ -124,7 +128,7 @@ const DailyLogs = () => {
         if (!formData.title) return;
         await createLog.mutateAsync({
             ...formData,
-            date: selectedDate.toISOString().split("T")[0],
+            date: getISTDateString(selectedDate),
         });
         setIsAddModalOpen(false);
         resetForm();
@@ -132,7 +136,7 @@ const DailyLogs = () => {
 
     const resetForm = () => {
         setFormData({
-            date: new Date().toISOString().split("T")[0],
+            date: getISTDateString(),
             title: "",
             description: "",
             image_url: "",
@@ -226,11 +230,15 @@ const DailyLogs = () => {
                                 <div className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse-soft" />
 
                             </div>
-                            <h1 className="text-xl sm:text-2xl md:text-3xl font-semibold tracking-tight text-foreground">{t('dailyLogs')}</h1>
-                            <p className="text-muted-foreground mt-1 text-xs sm:text-sm md:text-base font-medium">Record and track daily site activity</p>
+                            <h1 className="page-title">{t('dailyLogs')}</h1>
+                            <p className="page-subtitle">Record and track daily site activity</p>
                         </div>
                         <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-                            <Button variant="outline" className="py-2.5 px-4 rounded-xl bg-background/50 backdrop-blur-sm border-2 w-full sm:w-auto text-sm h-auto">
+                            <Button
+                                variant="outline"
+                                onClick={() => navigate('/reports')}
+                                className="py-2.5 px-4 rounded-xl bg-background/50 backdrop-blur-sm border-2 w-full sm:w-auto text-sm h-auto"
+                            >
                                 <FileText className="h-4 w-4 mr-2" />
                                 {t('reports')}
                             </Button>

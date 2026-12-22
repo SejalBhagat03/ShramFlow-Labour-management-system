@@ -12,13 +12,15 @@ export const OfflineIndicator = () => {
     const [showReconnected, setShowReconnected] = useState(false);
 
     useEffect(() => {
+        let timerId;
         const handleOnline = () => {
             setIsOffline(false);
             setShowReconnected(true);
-            const timer = setTimeout(() => setShowReconnected(false), 4000);
-            return () => clearTimeout(timer);
+            if (timerId) clearTimeout(timerId);
+            timerId = setTimeout(() => setShowReconnected(false), 4000);
         };
         const handleOffline = () => {
+            if (timerId) clearTimeout(timerId);
             setIsOffline(true);
             setShowReconnected(false);
         };
@@ -27,6 +29,7 @@ export const OfflineIndicator = () => {
         window.addEventListener('offline', handleOffline);
 
         return () => {
+            if (timerId) clearTimeout(timerId);
             window.removeEventListener('online', handleOnline);
             window.removeEventListener('offline', handleOffline);
         };

@@ -63,8 +63,8 @@ npm run install-all
 ```
 
 ### 2. Configuration
-- Backend: Create `server/.env` with your `GEMINI_API_KEY` and Supabase credentials.
-- Frontend: Create `client/.env` with your Supabase URL and Anon Key.
+- Backend: Copy `server/.env.example` to `server/.env` and fill in your Supabase, Razorpay, and Gemini credentials.
+- Frontend: Copy `client/.env.example` to `client/.env` and fill in your Supabase URL, publishable key, Razorpay key ID, and API base URL.
 
 ### 3. Running the App
 You can start both the frontend and backend simultaneously using the root command:
@@ -79,7 +79,7 @@ npm run dev
 Located in the `client/` directory.
 
 ### 📦 Key Dependencies
-- React 18 & Vite
+- React 19 & Vite
 - Tailwind CSS & shadcn/ui
 - TanStack Query
 - Supabase JS Client
@@ -119,7 +119,7 @@ ShramFlow consists of a unified Admin portal and tailored user experiences depen
 Contributions make the open-source community such an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**. Feel free to fork, submit issues, or open a PR!
 
 ## 📜 License
-This project is licensed under the MIT License. See the `LICENSE` file for more details.
+This repository is currently private and unlicensed (all rights reserved). No open-source license is granted unless a `LICENSE` file is explicitly added in the future.
 
 ## 📞 Contact
 For any queries or collaboration, please open an issue in the main repository.

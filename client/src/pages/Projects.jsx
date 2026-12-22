@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AppLayout } from '@/layouts/AppLayout';
+import { PageHeader } from '@/features/shared/components/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -160,29 +161,23 @@ const Projects = () => {
     return (
         <AppLayout>
             <div className="space-y-8 animate-fade-in pb-12">
-                {/* 🎯 Premium Header */}
-                <div className="premium-header relative">
-                    <div>
-                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-700 text-[10px] font-black uppercase tracking-widest mb-3 border border-emerald-200/50 backdrop-blur-md">
-                            <Target className="h-3 w-3" />
-                            Site Management
-                        </div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tight leading-none">
-                            Active <span className="text-emerald-600">Projects</span>
-                        </h1>
-                        <p className="text-slate-500 font-medium mt-3 flex items-center gap-2">
-                            <MapPin className="h-4 w-4 text-emerald-500" />
-                            Track construction sites, budgets, and delivery targets.
-                        </p>
-                    </div>
-                    <Button 
-                        onClick={() => setIsAddModalOpen(true)}
-                        className="bg-slate-900 hover:bg-slate-800 text-white font-black h-11 px-6 rounded-2xl shadow-lg active:scale-95 transition-all text-[10px] uppercase tracking-widest"
-                    >
-                        <Plus className="h-4 w-4 mr-2" />
-                        New Project
-                    </Button>
-                </div>
+                <PageHeader
+                    eyebrow="Site Management"
+                    eyebrowIcon={Target}
+                    title="Active"
+                    accent="Projects"
+                    description="Track construction sites, budgets, and delivery targets."
+                    descriptionIcon={MapPin}
+                    actions={
+                        <Button 
+                            onClick={() => setIsAddModalOpen(true)}
+                            className="bg-primary hover:bg-primary/90 text-primary-foreground font-black h-11 px-6 rounded-2xl shadow-glow-sm active:scale-95 transition-all text-[10px] uppercase tracking-widest"
+                        >
+                            <Plus className="h-4 w-4 mr-2" />
+                            New Project
+                        </Button>
+                    }
+                />
 
                 {/* Filters */}
                 <div className="relative max-w-md animate-slide-up">

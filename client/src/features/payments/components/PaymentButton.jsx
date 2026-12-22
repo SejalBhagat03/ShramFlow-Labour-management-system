@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { paymentService } from '@/features/payments/services/paymentService';
-import { Button } from './ui/button';
+import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { Loader2, CreditCard } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';

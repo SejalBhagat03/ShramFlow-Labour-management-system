@@ -18,7 +18,7 @@ import {
   VolumeX,
   RotateCcw,
 } from 'lucide-react';
-import { cn } from '@/features/shared/utils/utils';
+import { cn, getISTDateString } from '@/features/shared/utils/utils';
 
 const labels = {
   takePhoto: {
@@ -165,7 +165,7 @@ export const DailyWorkWizard = ({ labourerId, userId, onComplete }) => {
     try {
       await saveWorkClaim({
         labourerId,
-        date: new Date().toISOString().split('T')[0],
+        date: getISTDateString(),
         claimedMeters: meters,
         photoFile: beforePhoto,
         photoAfterFile: afterPhoto,

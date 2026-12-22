@@ -73,8 +73,7 @@ export default {
                 sm: "calc(var(--radius) - 4px)",
             },
             fontFamily: {
-                sans: ['Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
-                serif: ['Playfair Display', 'serif'],
+                sans: ['Plus Jakarta Sans', 'Inter', 'Noto Sans Devanagari', 'system-ui', 'sans-serif'],
             },
             keyframes: {
                 "accordion-down": {
@@ -82,8 +81,8 @@ export default {
                     to: { height: "var(--radix-accordion-content-height)" },
                 },
                 "accordion-up": {
-                    from: { height: "var(--radix-accordion-content-height)" },
-                    to: { height: "0" },
+                    from: { height: "0" },
+                    to: { height: "var(--radix-accordion-content-height)" },
                 },
                 "pulse-soft": {
                     "0%, 100%": { opacity: "1" },

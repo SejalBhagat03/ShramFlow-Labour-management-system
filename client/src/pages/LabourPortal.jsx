@@ -9,6 +9,8 @@ import { useNavigate } from 'react-router-dom';
 import { NotificationBell } from '@/features/shared/components/NotificationBell';
 import { LanguageSwitcher } from '@/features/shared/components/LanguageSwitcher';
 import { useToast } from '@/features/shared/hooks/use-toast';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import {
   LogOut,
   HardHat,
@@ -22,7 +24,7 @@ import {
   CheckCircle2,
   ShieldAlert,
 } from 'lucide-react';
-import { cn } from '@/features/shared/utils/utils';
+import { cn, getISTDateString } from '@/features/shared/utils/utils';
 // Remove mock data imports
 const LABOUR_WORK_TYPES = [
   'Masonry',
@@ -73,7 +75,7 @@ export default function LabourPortal() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const today = new Date().toISOString().split('T')[0];
+  const today = getISTDateString();
 
   // State
   const [labourProfile, setLabourProfile] = useState({
@@ -96,6 +98,7 @@ export default function LabourPortal() {
   // Work Entry Form State
   const [workForm, setWorkForm] = useState({ date: today, type: '', qty: '', photo: null });
   const [workSubmitted, setWorkSubmitted] = useState(false);
+  const [isSubmittingWork, setIsSubmittingWork] = useState(false);
 
   // Advance Entry Form State
   const [advForm, setAdvForm] = useState({ date: today, amount: '', note: '' });
@@ -106,59 +109,76 @@ export default function LabourPortal() {
 
   // Fetch Real Profile & Data
   useEffect(() => {
+    let cancelled = false;
     const fetchData = async () => {
-      if (user?.id) {
-        try {
-          const profileData = await labourerService.getLabourerByUserId(user.id);
-          let labourerId = null;
+      if (!user?.id) {
+        if (!cancelled) setLoading(false);
+        return;
+      }
 
-          if (profileData) {
-            labourerId = profileData.id;
-            setLabourProfile((prev) => ({
-              ...prev,
-              id: profileData.id || prev.id,
-              labourer_pk: profileData.id,
-              name: profileData.name || user.name || prev.name,
-              role: profileData.role || 'Labour',
-            }));
-          }
+      try {
+        const profileData = await labourerService.getLabourerByUserId(user.id);
+        let labourerId = null;
 
-          if (labourerId && labourerId !== 'placeholder') {
-            const [ledgerData, workData] = await Promise.all([
-              ledgerService.getLedger(labourerId),
-              workService.getWorkEntries(labourerId),
-            ]);
-
-            setLedger(ledgerData || []);
-            setWorkHistory(workData || []);
-
-            const creds = (ledgerData || []).filter((l) => l.transaction_type === 'CREDIT');
-            const debs = (ledgerData || []).filter((l) => l.transaction_type === 'DEBIT');
-
-            const totalEarnings = creds.reduce((sum, item) => sum + Number(item.amount), 0);
-            const advanceTaken = debs.reduce((sum, item) => sum + Number(item.amount), 0);
-            const pendingPayment = totalEarnings - advanceTaken;
-
-            const currentMonth = new Date().getMonth();
-            const metersThisMonth = (workData || [])
-              .filter((w) => new Date(w.date).getMonth() === currentMonth)
-              .reduce((sum, item) => sum + (Number(item.qty) || Number(item.meters) || 0), 0);
-
-            setFinancials({
-              workThisMonth: `${metersThisMonth} m`,
-              totalEarnings: `₹${totalEarnings.toLocaleString()}`,
-              advanceTaken: `₹${advanceTaken.toLocaleString()}`,
-              pendingPayment: `₹${pendingPayment.toLocaleString()}`,
-            });
-          }
-        } catch (error) {
-          console.error('Failed to load labour data', error);
-        } finally {
-          setLoading(false);
+        if (profileData && !cancelled) {
+          labourerId = profileData.id;
+          setLabourProfile((prev) => ({
+            ...prev,
+            id: profileData.id || prev.id,
+            labourer_pk: profileData.id,
+            name: profileData.name || user.name || prev.name,
+            role: profileData.role || 'Labour',
+          }));
         }
+
+        if (labourerId && labourerId !== 'placeholder') {
+          const [ledgerData, workResult] = await Promise.all([
+            ledgerService.getLedger(labourerId),
+            workService.getWorkEntries(labourerId),
+          ]);
+
+          if (cancelled) return;
+
+          const entries = Array.isArray(workResult) ? workResult : (workResult?.data || []);
+          const safeLedger = Array.isArray(ledgerData) ? ledgerData : [];
+
+          setLedger(safeLedger);
+          setWorkHistory(entries);
+
+          const creds = safeLedger.filter((l) => l.transaction_type === 'CREDIT');
+          const debs = safeLedger.filter((l) => l.transaction_type === 'DEBIT');
+
+          const totalEarnings = creds.reduce((sum, item) => sum + Number(item.amount), 0);
+          const advanceTaken = debs.reduce((sum, item) => sum + Number(item.amount), 0);
+          const pendingPayment = totalEarnings - advanceTaken;
+
+          const now = new Date();
+          const currentMonth = now.getMonth();
+          const currentYear = now.getFullYear();
+          const metersThisMonth = entries
+            .filter((w) => {
+              const d = new Date(w.date);
+              return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
+            })
+            .reduce((sum, item) => sum + (Number(item.qty) || Number(item.meters) || 0), 0);
+
+          setFinancials({
+            workThisMonth: `${metersThisMonth} m`,
+            totalEarnings: `₹${totalEarnings.toLocaleString()}`,
+            advanceTaken: `₹${advanceTaken.toLocaleString()}`,
+            pendingPayment: `₹${pendingPayment.toLocaleString()}`,
+          });
+        }
+      } catch (error) {
+        console.error('Failed to load labour data', error);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
     };
     fetchData();
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   const handleLogout = async () => {
@@ -170,14 +190,58 @@ export default function LabourPortal() {
     }
   };
 
-  const handleWorkSubmit = (e) => {
+  const handleWorkSubmit = async (e) => {
     e.preventDefault();
-    if (!workForm.type || !workForm.qty) return;
-    setWorkSubmitted(true);
-    setTimeout(() => {
-      setWorkSubmitted(false);
-      setWorkForm({ date: today, type: '', qty: '', photo: null });
-    }, 3000);
+    const qty = Number(workForm.qty);
+    if (!workForm.type || !Number.isFinite(qty) || qty <= 0) {
+      toast({
+        title: 'Invalid Entry',
+        description: 'Please select a work type and enter a positive quantity.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    const labourerId = labourProfile.labourer_pk;
+    if (!labourerId || labourerId === 'placeholder') {
+      toast({
+        title: 'Profile Not Ready',
+        description: 'Could not identify your labourer record. Please contact your supervisor.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    setIsSubmittingWork(true);
+    try {
+      const created = await workService.createWorkEntry({
+        labourer_id: labourerId,
+        date: workForm.date || today,
+        task_type: workForm.type,
+        meters: qty,
+        work_done: qty,
+      });
+
+      setWorkHistory((prev) => [created, ...prev]);
+      setWorkSubmitted(true);
+      toast({
+        title: 'Work Entry Submitted',
+        description: 'Your entry has been saved and is pending supervisor approval.',
+      });
+      setTimeout(() => {
+        setWorkSubmitted(false);
+        setWorkForm({ date: today, type: '', qty: '', photo: null });
+      }, 3000);
+    } catch (error) {
+      console.error('Work entry submission failed:', error);
+      toast({
+        title: 'Submission Failed',
+        description: error.message || 'Could not save your work entry. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsSubmittingWork(false);
+    }
   };
 
   const handleAdvSubmit = async (e) => {
@@ -525,8 +589,8 @@ export default function LabourPortal() {
                       required
                     />
                   </div>
-                  <Button type="submit" className="w-full h-12 rounded-xl font-bold">
-                    Submit Entry
+                  <Button type="submit" disabled={isSubmittingWork} className="w-full h-12 rounded-xl font-bold">
+                    {isSubmittingWork ? 'Submitting...' : 'Submit Entry'}
                   </Button>
                 </form>
               )}

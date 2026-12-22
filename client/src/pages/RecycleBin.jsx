@@ -79,7 +79,7 @@ const RecycleBin = () => {
                             <Trash2 className="h-6 w-6" />
                         </div>
                         <div>
-                            <h1 className="text-2xl font-bold tracking-tight">Recycle Bin</h1>
+                            <h1 className="page-title">Recycle <span className="text-primary">Bin</span></h1>
                             <p className="text-muted-foreground text-sm">
                                 Manage deleted records. Items can be restored or permanently removed.
                             </p>

@@ -1,5 +1,7 @@
 const supabase = require('../config/supabase');
-const { logAudit } = require('../utils/logger');
+const AppError = require('../core/AppError');
+const { logAudit, logger } = require('../utils/logger');
+const { sanitizeSearchTerm } = require('../validators/schemas');
 const baseService = require('../services/baseService');
 const equiflowService = require('../services/equiflowService');
 const {
@@ -104,13 +106,18 @@ function isPrivilegedUser(req) {
 exports.getAllWorkEntries = async (req, res, next) => {
     try {
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
-        const { page, limit, from, to } = clampPagination(req.query.page, req.query.limit, 10, 200);
-        const { status } = req.query;
-        let { labourer_id } = req.query;
-        const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+        const { page, limit, from, to } = clampPagination(
+            req.validatedQuery?.page ?? req.query.page,
+            req.validatedQuery?.limit ?? req.query.limit,
+            10,
+            200
+        );
+        const status = req.validatedQuery?.status ?? req.query.status;
+        let { labourer_id } = req.validatedQuery || req.query;
+        const search = sanitizeSearchTerm(req.validatedQuery?.search ?? req.query.search ?? '');
 
         // Non-privileged (labour) users may only read their own work entries
         if (!isPrivilegedUser(req)) {
@@ -127,7 +134,7 @@ exports.getAllWorkEntries = async (req, res, next) => {
                 return res.json({ data: [], pagination: { total: 0, page, limit, totalPages: 0 } });
             }
             if (labourer_id && labourer_id !== ownLabourer.id) {
-                return res.status(403).json({ error: 'Not authorized to view another labourer’s work entries' });
+                return next(AppError.forbidden('Not authorized to view another labourer’s work entries'));
             }
             labourer_id = ownLabourer.id;
         }
@@ -240,7 +247,7 @@ const detectAnomalies = async (entry, orgId) => {
         if (isDuplicate) flags.push('DUPLICATE_ENTRY');
 
     } catch (e) {
-        console.warn('[AnomalyDetection] Engine failed:', e.message);
+        logger.warn({ err: e.message }, 'AnomalyDetection engine failed');
     }
 
     return flags;
@@ -249,12 +256,12 @@ const detectAnomalies = async (entry, orgId) => {
 exports.createWorkEntry = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { key: idempotencyKey, error: idemError } = extractIdempotencyKey(req, req.body?.idempotency_key);
         if (idemError) {
-            return res.status(400).json({ error: idemError });
+            return next(AppError.badRequest(idemError, 'INVALID_IDEMPOTENCY_KEY'));
         }
 
         if (idempotencyKey) {
@@ -266,9 +273,7 @@ exports.createWorkEntry = async (req, res, next) => {
                 }
             } catch (lookupErr) {
                 if (isMissingColumnError(lookupErr)) {
-                    return res.status(503).json({
-                        error: 'Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.'
-                    });
+                    return next(AppError.serviceUnavailable('Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
                 }
                 throw lookupErr;
             }
@@ -290,7 +295,7 @@ exports.createWorkEntry = async (req, res, next) => {
 
             if (labErr) throw labErr;
             if (!ownLabourer) {
-                return res.status(403).json({ error: 'No labourer profile linked to this account' });
+                return next(AppError.forbidden('No labourer profile linked to this account'));
             }
             targetLabourer = ownLabourer;
             payload.labourer_id = ownLabourer.id;
@@ -301,16 +306,13 @@ exports.createWorkEntry = async (req, res, next) => {
         const { labourer_id, project_id, date, meters, work_done, rate_applied, amount } = payload;
 
         if (!labourer_id || !date || (meters === undefined && work_done === undefined) || (!meters && !work_done)) {
-            return res.status(400).json({
-                error: 'Missing required fields',
-                required: ['labourer_id', 'date', 'work_done']
-            });
+            return next(AppError.badRequest('Missing required fields: labourer_id, date, work_done', 'MISSING_FIELDS'));
         }
 
         if (!targetLabourer) {
             targetLabourer = await findOrgLabourer(labourer_id, req.orgId);
             if (!targetLabourer) {
-                return res.status(404).json({ error: 'Labourer not found in this organization' });
+                return next(AppError.notFound('Labourer not found in this organization'));
             }
         }
 
@@ -318,13 +320,13 @@ exports.createWorkEntry = async (req, res, next) => {
         if (project_id) {
             project = await findOrgProject(project_id, req.orgId);
             if (!project) {
-                return res.status(404).json({ error: 'Project not found in this organization' });
+                return next(AppError.notFound('Project not found in this organization'));
             }
         }
 
         const workVolume = Number(work_done ?? meters);
         if (!Number.isFinite(workVolume) || workVolume <= 0) {
-            return res.status(400).json({ error: 'Work volume (meters/work_done) must be a positive number' });
+            return next(AppError.badRequest('Work volume (meters/work_done) must be a positive number'));
         }
 
         const hasExplicitAmount = !isSelfSubmit && amount !== undefined && amount !== null && amount !== '';
@@ -332,7 +334,7 @@ exports.createWorkEntry = async (req, res, next) => {
         if (hasExplicitAmount) {
             const parsed = parsePositiveAmount(amount);
             if (parsed === null) {
-                return res.status(400).json({ error: 'amount must be a positive number' });
+                return next(AppError.badRequest('amount must be a positive number'));
             }
             overrideAmount = fromPaise(toPaise(parsed));
         }
@@ -341,7 +343,7 @@ exports.createWorkEntry = async (req, res, next) => {
         if (!isSelfSubmit && rate_applied !== undefined && rate_applied !== null && rate_applied !== '') {
             clientRate = parsePositiveAmount(rate_applied);
             if (clientRate === null) {
-                return res.status(400).json({ error: 'rate_applied must be a positive number' });
+                return next(AppError.badRequest('rate_applied must be a positive number'));
             }
         }
 
@@ -353,7 +355,7 @@ exports.createWorkEntry = async (req, res, next) => {
 
         const computedAmount = calculateAmount(workVolume, effectiveRate);
         if (computedAmount === null) {
-            return res.status(400).json({ error: 'Calculated amount is invalid or out of range' });
+            return next(AppError.badRequest('Calculated amount is invalid or out of range'));
         }
 
         const finalAmount = hasExplicitAmount ? overrideAmount : computedAmount;
@@ -390,9 +392,7 @@ exports.createWorkEntry = async (req, res, next) => {
                 }
             }
             if (isMissingColumnError(error) && idempotencyKey) {
-                return res.status(503).json({
-                    error: 'Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.'
-                });
+                return next(AppError.serviceUnavailable('Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
             }
             throw error;
         }
@@ -400,7 +400,7 @@ exports.createWorkEntry = async (req, res, next) => {
         if (project_id) {
             const { error: statErr } = await supabase.rpc('update_project_stats', { _project_id: project_id });
             if (statErr) {
-                console.warn('[WorkController] update_project_stats failed:', statErr.message);
+                (req.log || logger).warn({ err: statErr.message, projectId: project_id }, 'update_project_stats failed');
             }
         }
 
@@ -421,7 +421,7 @@ exports.createWorkEntry = async (req, res, next) => {
 
         res.status(201).json(data);
     } catch (error) {
-        console.error('[WorkController] createWorkEntry Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'WorkController createWorkEntry error');
         next(error);
     }
 };
@@ -434,20 +434,20 @@ exports.createWorkEntry = async (req, res, next) => {
 exports.bulkCreateWorkEntries = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { key: batchKey, error: batchKeyErr } = extractIdempotencyKey(req, req.body?.idempotency_key);
         if (batchKeyErr) {
-            return res.status(400).json({ error: batchKeyErr });
+            return next(AppError.badRequest(batchKeyErr, 'INVALID_IDEMPOTENCY_KEY'));
         }
 
         const { entries } = req.body;
         if (!Array.isArray(entries) || entries.length === 0) {
-            return res.status(400).json({ error: 'Invalid or empty entries array' });
+            return next(AppError.badRequest('Invalid or empty entries array'));
         }
         if (entries.length > MAX_BULK_ENTRIES) {
-            return res.status(400).json({ error: `Bulk upload exceeds limit of ${MAX_BULK_ENTRIES} entries` });
+            return next(AppError.badRequest(`Bulk upload exceeds limit of ${MAX_BULK_ENTRIES} entries`));
         }
 
         // Derive stable per-row idempotency keys and validate uniqueness within batch
@@ -460,11 +460,11 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
                 : (batchKey ? `${batchKey}:${idx}` : null);
             const { key: rowKey, error: rowKeyErr } = parseIdempotencyKey(derivedRaw);
             if (rowKeyErr) {
-                return res.status(400).json({ error: `Entry ${idx}: ${rowKeyErr}` });
+                return next(AppError.badRequest(`Entry ${idx}: ${rowKeyErr}`, 'INVALID_IDEMPOTENCY_KEY'));
             }
             if (rowKey) {
                 if (seenKeys.has(rowKey)) {
-                    return res.status(400).json({ error: `Duplicate idempotency key '${rowKey}' inside bulk request` });
+                    return next(AppError.badRequest(`Duplicate idempotency key '${rowKey}' inside bulk request`, 'DUPLICATE_IDEMPOTENCY_KEY'));
                 }
                 seenKeys.add(rowKey);
             }
@@ -474,7 +474,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
         // Validate all unique labourer_ids belong to this organization (batch query)
         const labourerIds = [...new Set(entries.map(e => e?.labourer_id).filter(Boolean))];
         if (labourerIds.length === 0) {
-            return res.status(400).json({ error: 'Every entry requires labourer_id and date' });
+            return next(AppError.badRequest('Every entry requires labourer_id and date'));
         }
         const { data: orgLabourers, error: lError } = await supabase
             .from('labourers')
@@ -488,7 +488,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
         (orgLabourers || []).forEach(l => labourerRates.set(l.id, parsePositiveAmount(l.rate_per_meter)));
         for (const id of labourerIds) {
             if (!labourerRates.has(id)) {
-                return res.status(404).json({ error: `Labourer ${id} not found in this organization` });
+                return next(AppError.notFound(`Labourer ${id} not found in this organization`));
             }
         }
 
@@ -508,7 +508,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
                 .forEach(p => projectRates.set(p.id, parsePositiveAmount(p.default_rate)));
             for (const pId of projectIds) {
                 if (!projectRates.has(pId)) {
-                    return res.status(404).json({ error: `Project ${pId} not found in this organization` });
+                    return next(AppError.notFound(`Project ${pId} not found in this organization`));
                 }
             }
         }
@@ -525,9 +525,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
 
             if (exErr) {
                 if (isMissingColumnError(exErr)) {
-                    return res.status(503).json({
-                        error: 'Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.'
-                    });
+                    return next(AppError.serviceUnavailable('Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
                 }
                 throw exErr;
             }
@@ -549,26 +547,26 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
 
             const entry = pickFields(rawEntry, WORK_ENTRY_CREATE_FIELDS);
             if (!entry.labourer_id || !entry.date) {
-                return res.status(400).json({ error: 'Every entry requires labourer_id and date' });
+                return next(AppError.badRequest('Every entry requires labourer_id and date'));
             }
 
             const workVolume = Number(entry.work_done ?? entry.meters ?? 0);
             if (!Number.isFinite(workVolume) || workVolume < 0) {
-                return res.status(400).json({ error: 'Invalid work volume in bulk entry' });
+                return next(AppError.badRequest('Invalid work volume in bulk entry'));
             }
 
             let clientRate = null;
             if (entry.rate_applied !== undefined && entry.rate_applied !== null && entry.rate_applied !== '') {
                 clientRate = parsePositiveAmount(entry.rate_applied);
                 if (clientRate === null) {
-                    return res.status(400).json({ error: `Entry ${idx}: rate_applied must be a positive number` });
+                    return next(AppError.badRequest(`Entry ${idx}: rate_applied must be a positive number`));
                 }
             }
 
             const finalRate = clientRate || projectRates.get(entry.project_id) || labourerRates.get(entry.labourer_id) || 0;
             const computedAmount = calculateAmount(workVolume, finalRate);
             if (computedAmount === null) {
-                return res.status(400).json({ error: `Entry ${idx}: calculated amount is invalid` });
+                return next(AppError.badRequest(`Entry ${idx}: calculated amount is invalid`));
             }
 
             const hasExplicitAmount = entry.amount !== undefined && entry.amount !== null && entry.amount !== '';
@@ -577,7 +575,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
             if (hasExplicitAmount) {
                 const parsedOverride = parsePositiveAmount(entry.amount);
                 if (parsedOverride === null) {
-                    return res.status(400).json({ error: `Entry ${idx}: amount must be a positive number` });
+                    return next(AppError.badRequest(`Entry ${idx}: amount must be a positive number`));
                 }
                 finalAmount = fromPaise(toPaise(parsedOverride));
                 isAmountOverride = toPaise(finalAmount) !== toPaise(computedAmount);
@@ -655,7 +653,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
             );
             statResults.forEach(r => {
                 if (r.status === 'fulfilled' && r.value?.error) {
-                    console.warn('[WorkController] update_project_stats failed:', r.value.error.message);
+                    (req.log || logger).warn({ err: r.value.error.message }, 'update_project_stats failed');
                 }
             });
         }
@@ -684,7 +682,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
 
         res.status(201).json(resolvedByIndex);
     } catch (error) {
-        console.error('[WorkController] bulkCreateWorkEntries Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'WorkController bulkCreateWorkEntries error');
         next(error);
     }
 };
@@ -696,7 +694,7 @@ exports.bulkCreateWorkEntries = async (req, res, next) => {
 exports.undoLastEntry = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { data: lastEntry, error: fetchError } = await supabase
@@ -710,19 +708,16 @@ exports.undoLastEntry = async (req, res, next) => {
 
         if (fetchError) throw fetchError;
         if (!lastEntry) {
-            return res.status(404).json({ error: 'No recent work entries found to undo.' });
+            return next(AppError.notFound('No recent work entries found to undo.'));
         }
 
         if (lastEntry.status === 'paid' || lastEntry.payment_id) {
-            return res.status(409).json({ error: 'Cannot undo a work entry that has already been paid.' });
+            return next(AppError.conflict('Cannot undo a work entry that has already been paid.', 'ALREADY_PAID'));
         }
 
         const diffMins = (Date.now() - new Date(lastEntry.created_at).getTime()) / (1000 * 60);
         if (diffMins > 10) {
-            return res.status(400).json({
-                error: 'Undo window expired',
-                message: 'You can only undo entries within 10 minutes of creation.'
-            });
+            return next(AppError.badRequest('You can only undo entries within 10 minutes of creation.', 'UNDO_WINDOW_EXPIRED'));
         }
 
         const { error: deleteError } = await supabase
@@ -736,7 +731,7 @@ exports.undoLastEntry = async (req, res, next) => {
 
         if (lastEntry.project_id) {
             const { error: statErr } = await supabase.rpc('update_project_stats', { _project_id: lastEntry.project_id });
-            if (statErr) console.warn('[WorkController] update_project_stats failed:', statErr.message);
+            if (statErr) (req.log || logger).warn({ err: statErr.message }, 'update_project_stats failed');
         }
 
         await logAudit({
@@ -752,7 +747,7 @@ exports.undoLastEntry = async (req, res, next) => {
             undoneEntry: lastEntry
         });
     } catch (error) {
-        console.error('[WorkController] Undo Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'WorkController undo error');
         next(error);
     }
 };
@@ -764,7 +759,7 @@ exports.undoLastEntry = async (req, res, next) => {
 exports.exportWeeklyReport = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
@@ -805,7 +800,7 @@ exports.exportWeeklyReport = async (req, res, next) => {
         res.status(200).send(rows.join('\n'));
 
     } catch (error) {
-        console.error('[WorkController] Export Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'WorkController export error');
         next(error);
     }
 };
@@ -815,12 +810,12 @@ exports.updateWorkEntry = async (req, res, next) => {
         const { id } = req.params;
         const { expectedUpdatedAt, error: matchErr } = extractExpectedUpdatedAt(req);
         if (matchErr) {
-            return res.status(400).json({ error: matchErr });
+            return next(AppError.badRequest(matchErr, 'INVALID_IF_MATCH'));
         }
 
         const updates = pickFields(req.body, WORK_ENTRY_UPDATE_FIELDS);
         if (Object.keys(updates).length === 0) {
-            return res.status(400).json({ error: 'No valid fields provided for update' });
+            return next(AppError.badRequest('No valid fields provided for update'));
         }
 
         const { data: oldData, error: fetchError } = await supabase
@@ -833,20 +828,16 @@ exports.updateWorkEntry = async (req, res, next) => {
 
         if (fetchError) throw fetchError;
         if (!oldData) {
-            return res.status(404).json({ error: 'Work Entry not found' });
+            return next(AppError.notFound('Work Entry not found'));
         }
 
         if (oldData.status === 'paid' || oldData.payment_id) {
-            return res.status(409).json({ error: 'Cannot edit a work entry that has already been paid' });
+            return next(AppError.conflict('Cannot edit a work entry that has already been paid', 'ALREADY_PAID'));
         }
 
         if (expectedUpdatedAt && oldData.updated_at) {
             if (Date.parse(oldData.updated_at) !== Date.parse(expectedUpdatedAt)) {
-                return res.status(409).json({
-                    error: 'Conflict: work entry was modified by another request',
-                    code: 'CONFLICT',
-                    serverRecord: oldData
-                });
+                return next(Object.assign(AppError.conflict('Conflict: work entry was modified by another request', 'CONFLICT'), { serverRecord: oldData }));
             }
         }
 
@@ -854,7 +845,7 @@ exports.updateWorkEntry = async (req, res, next) => {
         if (updates.project_id) {
             targetProject = await findOrgProject(updates.project_id, req.orgId);
             if (!targetProject) {
-                return res.status(404).json({ error: 'Project not found in this organization' });
+                return next(AppError.notFound('Project not found in this organization'));
             }
         }
 
@@ -866,7 +857,7 @@ exports.updateWorkEntry = async (req, res, next) => {
         if (updates.rate_applied !== undefined && updates.rate_applied !== null && updates.rate_applied !== '') {
             const parsedRate = parsePositiveAmount(updates.rate_applied);
             if (parsedRate === null) {
-                return res.status(400).json({ error: 'rate_applied must be a positive number' });
+                return next(AppError.badRequest('rate_applied must be a positive number'));
             }
             updates.rate_applied = parsedRate;
         }
@@ -875,7 +866,7 @@ exports.updateWorkEntry = async (req, res, next) => {
             updates.work_done ?? updates.meters ?? oldData.work_done ?? oldData.meters ?? 0
         );
         if (!Number.isFinite(effectiveVolume) || effectiveVolume < 0) {
-            return res.status(400).json({ error: 'Work volume (meters/work_done) must be a non-negative number' });
+            return next(AppError.badRequest('Work volume (meters/work_done) must be a non-negative number'));
         }
 
         let isAmountOverride = false;
@@ -883,7 +874,7 @@ exports.updateWorkEntry = async (req, res, next) => {
         if (hasExplicitAmount) {
             const parsedOverride = parsePositiveAmount(updates.amount);
             if (parsedOverride === null) {
-                return res.status(400).json({ error: 'amount must be a positive number' });
+                return next(AppError.badRequest('amount must be a positive number'));
             }
             const overridePaise = toPaise(parsedOverride);
             const effRate = parsePositiveAmount(
@@ -933,11 +924,10 @@ exports.updateWorkEntry = async (req, res, next) => {
                 .eq('id', id)
                 .eq('organization_id', req.orgId)
                 .maybeSingle();
-            return res.status(409).json({
-                error: 'Conflict: work entry was modified or paid by another request',
-                code: 'CONFLICT',
-                serverRecord: fresh || oldData
-            });
+            return next(Object.assign(
+                AppError.conflict('Conflict: work entry was modified or paid by another request', 'CONFLICT'),
+                { serverRecord: fresh || oldData }
+            ));
         }
 
         const { error: historyError } = await supabase.from('edit_history').insert({
@@ -952,7 +942,7 @@ exports.updateWorkEntry = async (req, res, next) => {
             updated_by: req.user.id
         });
         if (historyError) {
-            console.warn('[WorkController] edit_history insert failed:', historyError.message);
+            (req.log || logger).warn({ err: historyError.message }, 'WorkController edit_history insert failed');
         }
 
         if (isAmountOverride) {
@@ -987,17 +977,17 @@ exports.updateWorkStatus = async (req, res, next) => {
         const { status, rejected_reason } = req.body;
 
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { expectedUpdatedAt, error: matchErr } = extractExpectedUpdatedAt(req);
         if (matchErr) {
-            return res.status(400).json({ error: matchErr });
+            return next(AppError.badRequest(matchErr, 'INVALID_IF_MATCH'));
         }
 
         const allowedStatuses = ['draft', 'pending', 'submitted', 'approved', 'rejected'];
         if (!allowedStatuses.includes(status)) {
-            return res.status(400).json({ error: 'Invalid status (paid status can only be set by payment settlement)' });
+            return next(AppError.badRequest('Invalid status (paid status can only be set by payment settlement)', 'INVALID_STATUS'));
         }
 
         const { data: existing, error: fetchError } = await supabase
@@ -1010,24 +1000,21 @@ exports.updateWorkStatus = async (req, res, next) => {
 
         if (fetchError) throw fetchError;
         if (!existing) {
-            return res.status(404).json({ error: 'Work Entry not found' });
+            return next(AppError.notFound('Work Entry not found'));
         }
 
         if (expectedUpdatedAt && existing.updated_at) {
             if (Date.parse(existing.updated_at) !== Date.parse(expectedUpdatedAt)) {
-                return res.status(409).json({
-                    error: 'Conflict: work entry was modified by another request',
-                    code: 'CONFLICT',
-                    serverRecord: existing
-                });
+                return next(Object.assign(
+                    AppError.conflict('Conflict: work entry was modified by another request', 'CONFLICT'),
+                    { serverRecord: existing }
+                ));
             }
         }
 
         const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status] || new Set();
         if (existing.status !== status && !allowedNext.has(status)) {
-            return res.status(409).json({
-                error: `Cannot transition work entry from '${existing.status}' to '${status}'`
-            });
+            return next(AppError.conflict(`Cannot transition work entry from '${existing.status}' to '${status}'`, 'INVALID_TRANSITION'));
         }
 
         const updates = {
@@ -1053,11 +1040,8 @@ exports.updateWorkStatus = async (req, res, next) => {
             .maybeSingle();
 
         if (error) {
-            console.error('[WorkController.updateWorkStatus] DB Update Error:', error.message);
-            return res.status(error.code === 'PGRST116' ? 404 : 400).json({
-                error: 'Update failed',
-                message: error.message
-            });
+            (req.log || logger).error({ err: error.message }, 'WorkController updateWorkStatus DB error');
+            return next(error.code === 'PGRST116' ? AppError.notFound('Work Entry not found') : AppError.badRequest(error.message, 'UPDATE_FAILED'));
         }
         if (!data) {
             const { data: fresh } = await supabase
@@ -1066,11 +1050,10 @@ exports.updateWorkStatus = async (req, res, next) => {
                 .eq('id', id)
                 .eq('organization_id', req.orgId)
                 .maybeSingle();
-            return res.status(409).json({
-                error: 'Conflict: work entry was modified by another request',
-                code: 'CONFLICT',
-                serverRecord: fresh || existing
-            });
+            return next(Object.assign(
+                AppError.conflict('Conflict: work entry was modified by another request', 'CONFLICT'),
+                { serverRecord: fresh || existing }
+            ));
         }
 
         try {
@@ -1083,7 +1066,7 @@ exports.updateWorkStatus = async (req, res, next) => {
                 newValue: data
             });
         } catch (auditErr) {
-            console.warn('[WorkController] Audit logging failed:', auditErr.message);
+            (req.log || logger).warn({ err: auditErr.message }, 'WorkController audit logging failed');
         }
 
         if (status === 'approved' || status === 'rejected') {
@@ -1108,17 +1091,17 @@ exports.updateWorkStatus = async (req, res, next) => {
                     });
 
                     if (notifyError) {
-                        console.warn('[WorkController] Notification RPC failed:', notifyError.message);
+                        (req.log || logger).warn({ err: notifyError.message }, 'WorkController notification RPC failed');
                     }
                 }
             } catch (notifyErr) {
-                console.warn('[WorkController] Notification failed:', notifyErr.message);
+                (req.log || logger).warn({ err: notifyErr.message }, 'WorkController notification failed');
             }
         }
 
         res.json(data);
     } catch (error) {
-        console.error('[WorkController.updateWorkStatus] Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'WorkController updateWorkStatus error');
         next(error);
     }
 };
@@ -1159,7 +1142,7 @@ exports.getPendingAcknowledgments = async (req, res, next) => {
     try {
         const { labourerId } = req.query;
         if (!labourerId) {
-            return res.status(400).json({ error: 'labourerId is required' });
+            return next(AppError.badRequest('labourerId is required'));
         }
 
         const { data: targetLabourer, error: labErr } = await supabase
@@ -1172,11 +1155,11 @@ exports.getPendingAcknowledgments = async (req, res, next) => {
 
         if (labErr) throw labErr;
         if (!targetLabourer) {
-            return res.status(404).json({ error: 'Labourer not found in this organization' });
+            return next(AppError.notFound('Labourer not found in this organization'));
         }
 
         if (!isPrivilegedUser(req) && targetLabourer.user_id !== req.user.id) {
-            return res.status(403).json({ error: 'Unauthorized to view these acknowledgments' });
+            return next(AppError.forbidden('Unauthorized to view these acknowledgments'));
         }
 
         const { data, error } = await supabase
@@ -1203,7 +1186,7 @@ exports.acknowledgeWork = async (req, res, next) => {
         const { status, notes } = req.body;
 
         if (!['confirmed', 'disputed'].includes(status)) {
-            return res.status(400).json({ error: 'Invalid acknowledgment status' });
+            return next(AppError.badRequest('Invalid acknowledgment status'));
         }
 
         const { data: ack, error: fetchError } = await supabase
@@ -1215,7 +1198,7 @@ exports.acknowledgeWork = async (req, res, next) => {
 
         if (fetchError) throw fetchError;
         if (!ack) {
-            return res.status(404).json({ error: 'Acknowledgment not found' });
+            return next(AppError.notFound('Acknowledgment not found'));
         }
 
         if (!isPrivilegedUser(req)) {
@@ -1228,7 +1211,7 @@ exports.acknowledgeWork = async (req, res, next) => {
                 .maybeSingle();
 
             if (!labourer) {
-                return res.status(403).json({ error: 'Unauthorized to update this acknowledgment' });
+                return next(AppError.forbidden('Unauthorized to update this acknowledgment'));
             }
         }
 
@@ -1269,7 +1252,7 @@ exports.getSmartSplit = async (req, res, next) => {
         const parsedQty = parsePositiveAmount(total_quantity);
 
         if (!Array.isArray(labour_ids) || labour_ids.length === 0 || !parsedQty) {
-            return res.status(400).json({ error: 'labour_ids array and positive total_quantity are required' });
+            return next(AppError.badRequest('labour_ids array and positive total_quantity are required'));
         }
 
         const uniqueLabourIds = [...new Set(labour_ids.filter(Boolean))];
@@ -1282,7 +1265,7 @@ exports.getSmartSplit = async (req, res, next) => {
 
         if (labErr) throw labErr;
         if ((validLabourers || []).length !== uniqueLabourIds.length) {
-            return res.status(404).json({ error: 'One or more labourers were not found in this organization' });
+            return next(AppError.notFound('One or more labourers were not found in this organization'));
         }
 
         const recommendations = await equiflowService.calculateSmartDistribution(
@@ -1293,7 +1276,7 @@ exports.getSmartSplit = async (req, res, next) => {
 
         res.json(recommendations);
     } catch (error) {
-        console.error('[WorkController] SmartSplit Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'WorkController smartSplit error');
         next(error);
     }
 };

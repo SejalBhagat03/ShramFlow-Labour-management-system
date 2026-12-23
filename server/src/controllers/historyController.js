@@ -1,9 +1,10 @@
 const supabase = require('../config/supabase');
+const AppError = require('../core/AppError');
 
 exports.getEditHistory = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { entityType, entityId } = req.params;

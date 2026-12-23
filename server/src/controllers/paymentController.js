@@ -1,7 +1,8 @@
 const Razorpay = require('razorpay');
 const crypto = require('crypto');
 const supabase = require('../config/supabase');
-const { logAudit } = require('../utils/logger');
+const AppError = require('../core/AppError');
+const { logAudit, logger } = require('../utils/logger');
 const {
     getISTDateString,
     parsePositiveAmount,
@@ -31,9 +32,7 @@ async function findExistingPaymentByKey(orgId, idempotencyKey) {
 let cachedRzp = null;
 function getRazorpayClient() {
     if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
-        const err = new Error('Razorpay credentials are not configured on the server');
-        err.statusCode = 500;
-        throw err;
+        throw new AppError('Razorpay credentials are not configured on the server', 500, 'RAZORPAY_NOT_CONFIGURED');
     }
     if (!cachedRzp) {
         cachedRzp = new Razorpay({
@@ -86,12 +85,12 @@ async function ensureLabourerInOrg(labourerId, orgId) {
 exports.createOrder = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { key: idempotencyKey, error: idemError } = extractIdempotencyKey(req, req.body?.idempotency_key);
         if (idemError) {
-            return res.status(400).json({ error: idemError });
+            return next(AppError.badRequest(idemError, 'INVALID_IDEMPOTENCY_KEY'));
         }
 
         if (idempotencyKey) {
@@ -108,9 +107,7 @@ exports.createOrder = async (req, res, next) => {
                 }
             } catch (lookupErr) {
                 if (isMissingMigrationError(lookupErr)) {
-                    return res.status(503).json({
-                        error: 'Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.'
-                    });
+                    return next(AppError.serviceUnavailable('Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
                 }
                 throw lookupErr;
             }
@@ -121,15 +118,15 @@ exports.createOrder = async (req, res, next) => {
         const amountPaise = toPaise(parsedAmount);
 
         if (!parsedAmount || !amountPaise || amountPaise <= 0) {
-            return res.status(400).json({ error: 'Amount must be a positive number' });
+            return next(AppError.badRequest('Amount must be a positive number', 'INVALID_AMOUNT'));
         }
         if (!labourer_id) {
-            return res.status(400).json({ error: 'labourer_id is required' });
+            return next(AppError.badRequest('labourer_id is required', 'MISSING_LABOURER_ID'));
         }
 
         const labourer = await ensureLabourerInOrg(labourer_id, req.orgId);
         if (!labourer) {
-            return res.status(404).json({ error: 'Labourer not found in this organization' });
+            return next(AppError.notFound('Labourer not found in this organization'));
         }
 
         const rzp = getRazorpayClient();
@@ -172,7 +169,7 @@ exports.createOrder = async (req, res, next) => {
                     });
                 }
             }
-            console.error('[PaymentController] Orphaned Razorpay order (DB insert failed):', order.id, dbError.message);
+            (req.log || logger).error({ orderId: order.id, err: dbError.message }, 'Orphaned Razorpay order (DB insert failed)');
             throw dbError;
         }
 
@@ -190,17 +187,17 @@ exports.createOrder = async (req, res, next) => {
 exports.verifyPayment = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
         if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-            return res.status(400).json({ error: 'Missing required Razorpay verification fields' });
+            return next(AppError.badRequest('Missing required Razorpay verification fields', 'MISSING_FIELDS'));
         }
 
         const secret = process.env.RAZORPAY_KEY_SECRET;
         if (!secret) {
-            return res.status(500).json({ error: 'Razorpay secret is not configured on the server' });
+            return next(new AppError('Razorpay secret is not configured on the server', 500, 'RAZORPAY_NOT_CONFIGURED'));
         }
 
         const { data: paymentRecord, error: fetchError } = await supabase
@@ -212,7 +209,7 @@ exports.verifyPayment = async (req, res, next) => {
 
         if (fetchError) throw fetchError;
         if (!paymentRecord) {
-            return res.status(404).json({ error: 'Payment order not found' });
+            return next(AppError.notFound('Payment order not found'));
         }
 
         // Prevent replay or downgrading an already-paid payment via a forged/bad signature
@@ -265,7 +262,7 @@ exports.verifyPayment = async (req, res, next) => {
                 icon: '💳'
             });
             if (activityError) {
-                console.warn('[PaymentController] Activity log failed:', activityError.message);
+                (req.log || logger).warn({ err: activityError.message }, 'PaymentController activity log failed');
             }
         }
 
@@ -279,12 +276,12 @@ exports.verifyPayment = async (req, res, next) => {
 exports.createManualPayment = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { key: idempotencyKey, error: idemError } = extractIdempotencyKey(req, req.body?.idempotency_key);
         if (idemError) {
-            return res.status(400).json({ error: idemError });
+            return next(AppError.badRequest(idemError, 'INVALID_IDEMPOTENCY_KEY'));
         }
 
         if (idempotencyKey) {
@@ -296,9 +293,7 @@ exports.createManualPayment = async (req, res, next) => {
                 }
             } catch (lookupErr) {
                 if (isMissingMigrationError(lookupErr)) {
-                    return res.status(503).json({
-                        error: 'Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.'
-                    });
+                    return next(AppError.serviceUnavailable('Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
                 }
                 throw lookupErr;
             }
@@ -310,15 +305,15 @@ exports.createManualPayment = async (req, res, next) => {
         const normalizedAmount = fromPaise(amountPaise);
 
         if (!parsedAmount || !amountPaise || amountPaise <= 0 || !labourer_id || !method) {
-            return res.status(400).json({ error: 'Valid positive amount, labourer_id, and method are required' });
+            return next(AppError.badRequest('Valid positive amount, labourer_id, and method are required', 'INVALID_PAYMENT'));
         }
         if (!ALLOWED_MANUAL_METHODS.has(method)) {
-            return res.status(400).json({ error: 'Invalid payment method' });
+            return next(AppError.badRequest('Invalid payment method', 'INVALID_METHOD'));
         }
 
         const labourer = await ensureLabourerInOrg(labourer_id, req.orgId);
         if (!labourer) {
-            return res.status(404).json({ error: 'Labourer not found in this organization' });
+            return next(AppError.notFound('Labourer not found in this organization'));
         }
 
         const insertPayload = {
@@ -350,9 +345,7 @@ exports.createManualPayment = async (req, res, next) => {
                 }
             }
             if (isMissingMigrationError(error) && idempotencyKey) {
-                return res.status(503).json({
-                    error: 'Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.'
-                });
+                return next(AppError.serviceUnavailable('Idempotency migration not applied. Run 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
             }
             throw error;
         }
@@ -374,7 +367,7 @@ exports.createManualPayment = async (req, res, next) => {
             icon: '💰'
         });
         if (activityError) {
-            console.warn('[PaymentController] Activity log failed:', activityError.message);
+            (req.log || logger).warn({ err: activityError.message }, 'PaymentController activity log failed');
         }
 
         res.status(201).json(data);
@@ -393,17 +386,17 @@ exports.createManualPayment = async (req, res, next) => {
 exports.autoSettlePayments = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { key: idempotencyKey, error: idemError } = extractIdempotencyKey(req, req.body?.idempotency_key);
         if (idemError) {
-            return res.status(400).json({ error: idemError });
+            return next(AppError.badRequest(idemError, 'INVALID_IDEMPOTENCY_KEY'));
         }
 
         const { project_id, global = false, method = 'cash' } = req.body;
         if (!ALLOWED_MANUAL_METHODS.has(method)) {
-            return res.status(400).json({ error: 'Invalid payment method' });
+            return next(AppError.badRequest('Invalid payment method', 'INVALID_METHOD'));
         }
 
         if (!global && project_id) {
@@ -416,7 +409,7 @@ exports.autoSettlePayments = async (req, res, next) => {
 
             if (projErr) throw projErr;
             if (!project || project.is_deleted === true) {
-                return res.status(404).json({ error: 'Project not found in this organization' });
+                return next(AppError.notFound('Project not found in this organization'));
             }
         }
 
@@ -433,9 +426,7 @@ exports.autoSettlePayments = async (req, res, next) => {
 
         if (error) {
             if (isMissingMigrationError(error)) {
-                return res.status(503).json({
-                    error: 'Atomic settlement RPC is not deployed. Apply migration 20261223_offline_idempotency_and_integrity.sql first.'
-                });
+                return next(AppError.serviceUnavailable('Atomic settlement RPC is not deployed. Apply migration 20261223_offline_idempotency_and_integrity.sql first.', 'MIGRATION_REQUIRED'));
             }
             throw error;
         }
@@ -446,7 +437,7 @@ exports.autoSettlePayments = async (req, res, next) => {
 
         res.status(200).json(data);
     } catch (error) {
-        console.error('[AutoSettle] Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'PaymentController autoSettle error');
         next(error);
     }
 };

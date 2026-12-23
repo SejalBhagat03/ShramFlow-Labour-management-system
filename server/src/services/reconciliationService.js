@@ -1,19 +1,8 @@
 const supabase = require('../config/supabase');
-const { GoogleGenerativeAI } = require('@google/generative-ai');
-const { extractJsonArray } = require('../utils/helpers');
+const { logger } = require('../utils/logger');
+const { aiService } = require('../modules/ai/aiService');
 
 class ReconciliationService {
-    constructor() {
-        this._genAI = null;
-    }
-
-    getGenAI() {
-        if (!process.env.GEMINI_API_KEY) return null;
-        if (!this._genAI) {
-            this._genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-        }
-        return this._genAI;
-    }
 
     _buildFallback(claims, stats) {
         return claims.map(claim => {
@@ -59,7 +48,7 @@ class ReconciliationService {
             .eq('is_deleted', false);
 
         if (historyError) {
-            console.warn('[ReconciliationService] History fetch failed:', historyError.message);
+            logger.warn({ err: historyError.message }, 'ReconciliationService history fetch failed');
         }
 
         // Compute true per-day averages (grouped by distinct date)
@@ -74,8 +63,7 @@ class ReconciliationService {
             });
         }
 
-        const genAI = this.getGenAI();
-        if (!genAI) {
+        if (!aiService.isConfigured()) {
             return this._buildFallback(claims, stats);
         }
 
@@ -110,13 +98,11 @@ Do not include markdown blocks.
 `;
 
         try {
-            const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' });
-            const result = await model.generateContent(prompt);
-            const aiAnalysis = extractJsonArray(result.response.text());
-
-            if (!aiAnalysis) {
-                throw new Error('AI returned malformed JSON array');
-            }
+            const aiAnalysis = await aiService.extractStructuredJsonArray({
+                prompt,
+                models: ['gemini-2.0-flash'],
+                log: logger
+            });
 
             return claims.map(claim => {
                 const analysis = aiAnalysis.find(a => a.id === claim.id);
@@ -130,7 +116,7 @@ Do not include markdown blocks.
                 };
             });
         } catch (error) {
-            console.error('[ReconciliationService] AI Error, using rules fallback:', error.message);
+            logger.error({ err: error.message }, 'ReconciliationService AI error; using rules fallback');
             return this._buildFallback(claims, stats);
         }
     }

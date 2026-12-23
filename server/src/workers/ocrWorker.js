@@ -85,7 +85,6 @@ async function processWorkerOcr() {
         });
 
     } catch (error) {
-        console.error('[ocrWorker] Execution failed:', error.message);
         parentPort.postMessage({
             success: false,
             error: error.message || 'Worker thread failed execution'

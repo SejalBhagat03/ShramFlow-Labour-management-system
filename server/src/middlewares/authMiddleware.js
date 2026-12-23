@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { logger } = require('../utils/logger');
 
 /**
  * authMiddleware
@@ -38,12 +39,12 @@ exports.protect = async (req, res, next) => {
         ]);
 
         if (profileResult.error) {
-            console.error('[AuthMiddleware] Profile fetch error:', profileResult.error.message);
+            (req.log || logger).error({ err: profileResult.error.message }, 'AuthMiddleware profile fetch error');
             return res.status(500).json({ error: 'Failed to load user profile' });
         }
 
         if (rolesResult.error) {
-            console.error('[AuthMiddleware] Roles fetch error:', rolesResult.error.message);
+            (req.log || logger).error({ err: rolesResult.error.message }, 'AuthMiddleware roles fetch error');
             return res.status(500).json({ error: 'Failed to load user roles' });
         }
 
@@ -73,7 +74,7 @@ exports.protect = async (req, res, next) => {
 
         next();
     } catch (error) {
-        console.error('[AuthMiddleware] Critical error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'AuthMiddleware critical error');
         res.status(401).json({ error: 'Not authorized' });
     }
 };
@@ -98,7 +99,7 @@ exports.authorize = (roles) => {
                     .eq('user_id', req.user.id);
 
                 if (error) {
-                    console.error('[Authorize] Role fetch error:', error.message);
+                    (req.log || logger).error({ err: error.message }, 'Authorize role fetch error');
                     return res.status(500).json({ error: 'Failed to verify user role' });
                 }
 
@@ -117,7 +118,7 @@ exports.authorize = (roles) => {
 
             next();
         } catch (error) {
-            console.error('[Authorize] Error:', error.message);
+            (req.log || logger).error({ err: error.message }, 'Authorize error');
             res.status(403).json({ error: 'Forbidden' });
         }
     };
@@ -130,7 +131,7 @@ exports.authorize = (roles) => {
  */
 exports.checkPermission = (permission) => {
     return (req, res) => {
-        console.error(`[CheckPermission] Denied '${permission}': service-role RPC cannot resolve auth.uid(). Use authorize() instead.`);
+        (req.log || logger).error({ permission }, 'CheckPermission denied: service-role RPC cannot resolve auth.uid()');
         return res.status(403).json({ error: `Not authorized: Missing permission '${permission}'` });
     };
 };

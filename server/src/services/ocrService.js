@@ -1,25 +1,17 @@
-const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { Worker } = require('worker_threads');
 const path = require('path');
 const { performance } = require('perf_hooks');
 const supabase = require('../config/supabase');
-const { getISTDateString, extractJsonArray, sanitizePromptText } = require('../utils/helpers');
+const { getISTDateString, sanitizePromptText } = require('../utils/helpers');
+const { logger } = require('../utils/logger');
+const { aiService } = require('../modules/ai/aiService');
 
 const MAX_CONCURRENT_OCR = 2;
 
 class OcrService {
     constructor() {
-        this._genAI = null;
         this._activeWorkers = 0;
         this._queue = [];
-    }
-
-    getGenAI() {
-        if (!process.env.GEMINI_API_KEY) return null;
-        if (!this._genAI) {
-            this._genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-        }
-        return this._genAI;
     }
 
     /**
@@ -247,7 +239,7 @@ class OcrService {
         let confidence = 0;
         let preprocessingMetadata = {};
 
-        console.log('[OcrService] Initiating multi-threaded OCR scanning pipeline...');
+        logger.info('Initiating multi-threaded OCR scanning pipeline');
         const serviceStart = performance.now();
 
         try {
@@ -258,12 +250,20 @@ class OcrService {
             confidence = workerResult.confidence || 0;
             preprocessingMetadata = workerResult.metadata || {};
 
-            console.log(`[OcrService] Worker thread completed successfully. Raw length: ${rawText.length} chars.`);
-            console.log(`[OcrService] Stats: Preprocessing: ${preprocessingMetadata.preprocessingDuration}ms | Tesseract: ${preprocessingMetadata.ocrDuration}ms | Total Thread: ${preprocessingMetadata.totalWorkerDuration}ms`);
-            console.log(`[OcrService] Document dimensions: ${preprocessingMetadata.width}x${preprocessingMetadata.height}px | Resized: ${preprocessingMetadata.hasResized} | Binarized: ${preprocessingMetadata.binarized} | Auto-Rotated: ${preprocessingMetadata.autoRotated}`);
+            logger.info({
+                rawLength: rawText.length,
+                preprocessingMs: preprocessingMetadata.preprocessingDuration,
+                ocrMs: preprocessingMetadata.ocrDuration,
+                totalWorkerMs: preprocessingMetadata.totalWorkerDuration,
+                width: preprocessingMetadata.width,
+                height: preprocessingMetadata.height,
+                hasResized: preprocessingMetadata.hasResized,
+                binarized: preprocessingMetadata.binarized,
+                autoRotated: preprocessingMetadata.autoRotated
+            }, 'OCR worker thread completed');
 
         } catch (ocrError) {
-            console.error('[OcrService] OCR Pipeline worker thread execution failed:', ocrError);
+            logger.error({ err: ocrError }, 'OCR pipeline worker thread failed');
             throw new Error(`OCR Pipeline failed: ${ocrError.message}`);
         }
 
@@ -295,20 +295,20 @@ class OcrService {
                 .eq('organization_id', orgId)
                 .eq('is_deleted', false);
             if (dbErr) {
-                console.warn('[OcrService] Supabase labourer fetch error:', dbErr.message);
+                logger.warn({ err: dbErr.message }, 'OCR labourer fetch error');
             }
             labourers = data || [];
         } catch (dbError) {
-            console.error('[OcrService] Supabase labourer fetch warning:', dbError.message);
+            logger.error({ err: dbError.message }, 'OCR labourer fetch warning');
         }
 
         let parsedEntries = [];
         let isAiParsed = false;
         let aiWarning = null;
 
-        // PATH A: Use Local Regex & Levenshtein Fuzzy Matching Parser if Gemini is NOT configured
-        if (!process.env.GEMINI_API_KEY) {
-            console.log('[OcrService] GEMINI_API_KEY not configured. Running Local Regex & Fuzzy Parser...');
+        // PATH A: Use Local Regex & Levenshtein Fuzzy Matching Parser if AI provider is not configured
+        if (!aiService.isConfigured()) {
+            logger.info('AI provider not configured; running local regex & fuzzy OCR parser');
             parsedEntries = this.parseRawTextLocally(rawText, labourers);
             const totalServiceDuration = Math.round(performance.now() - serviceStart);
 
@@ -329,28 +329,7 @@ class OcrService {
             };
         }
 
-        // PATH B: Attempt Gemini AI Structuring
-        const genAI = this.getGenAI();
-        if (!genAI) {
-            parsedEntries = this.parseRawTextLocally(rawText, labourers);
-            const totalServiceDuration = Math.round(performance.now() - serviceStart);
-            return {
-                rawText,
-                confidence,
-                entries: parsedEntries,
-                isAiParsed: false,
-                preprocessingMetadata,
-                warning: 'AI parsing skipped: Using Local Regex & Fuzzy String parser.',
-                performance: {
-                    totalServiceDuration,
-                    preprocessingDuration: preprocessingMetadata.preprocessingDuration || 0,
-                    ocrDuration: preprocessingMetadata.ocrDuration || 0,
-                    workerDuration: preprocessingMetadata.totalWorkerDuration || 0
-                },
-                message: `OCR scanning completed. Locally parsed ${parsedEntries.length} entries.`
-            };
-        }
-
+        // PATH B: Attempt provider-agnostic AI Structuring
         try {
             const labourerNames = sanitizePromptText(labourers.map(l => l.name).join(', '), 2000);
             const safeRawText = sanitizePromptText(rawText, 8000);
@@ -378,36 +357,10 @@ IMPORTANT INSTRUCTIONS:
 4. If you cannot extract any valid structured entries, return an empty array [].
 `;
 
-            const models = ['gemini-2.0-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest'];
-            let lastAiError;
-            let aiResponseText = '';
-            let aiSuccess = false;
-
-            for (const modelName of models) {
-                try {
-                    const model = genAI.getGenerativeModel({ model: modelName });
-                    const result = await model.generateContent(prompt);
-                    aiResponseText = result.response.text().trim();
-                    aiSuccess = true;
-                    break;
-                } catch (err) {
-                    const msg = err?.message || '';
-                    console.warn(`[OcrService] AI model ${modelName} failed:`, msg.slice(0, 120));
-                    lastAiError = err;
-                    if (msg.includes('API key') || msg.includes('leaked')) {
-                        break;
-                    }
-                }
-            }
-
-            if (!aiSuccess) {
-                throw lastAiError || new Error('All AI models failed');
-            }
-
-            const parsedData = extractJsonArray(aiResponseText);
-            if (!parsedData) {
-                throw new Error('Malformed JSON array from AI parser');
-            }
+            const parsedData = await aiService.extractStructuredJsonArray({
+                prompt,
+                log: logger
+            });
 
             parsedEntries = parsedData.map(entry => {
                 const matchedLabourer = labourers.find(
@@ -423,7 +376,7 @@ IMPORTANT INSTRUCTIONS:
             isAiParsed = true;
         } catch (aiError) {
             const msg = aiError?.message || '';
-            console.warn('[OcrService] Gemini parsing layer failed. Running local fallback:', msg);
+            logger.warn({ err: msg }, 'Gemini OCR parsing failed; running local fallback');
 
             parsedEntries = this.parseRawTextLocally(rawText, labourers);
 
@@ -437,7 +390,7 @@ IMPORTANT INSTRUCTIONS:
         }
 
         const totalServiceDuration = Math.round(performance.now() - serviceStart);
-        console.log(`[OcrService] Complete pipeline finished in ${totalServiceDuration}ms.`);
+        logger.info({ totalServiceMs: totalServiceDuration }, 'OCR pipeline completed');
 
         return {
             rawText,

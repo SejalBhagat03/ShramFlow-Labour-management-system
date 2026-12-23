@@ -1,8 +1,10 @@
 const supabase = require('../config/supabase');
 const labourService = require('../services/labourService');
 const baseService = require('../services/baseService');
-const { logAudit } = require('../utils/logger');
+const AppError = require('../core/AppError');
+const { logAudit, logger } = require('../utils/logger');
 const { clampPagination, pickFields } = require('../utils/helpers');
+const { sanitizeSearchTerm } = require('../validators/schemas');
 
 const LABOURER_ALLOWED_FIELDS = [
     'name',
@@ -46,11 +48,11 @@ async function ensureLabourAccess(req, labourerId) {
 exports.getAllLabourers = async (req, res, next) => {
     try {
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { page, limit, from, to } = clampPagination(req.query.page, req.query.limit, 10, 200);
-        const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+        const search = sanitizeSearchTerm(req.query.search || '');
 
         let query = supabase
             .from('labourers')
@@ -86,7 +88,7 @@ exports.getLabourerById = async (req, res, next) => {
     try {
         const access = await ensureLabourAccess(req, req.params.id);
         if (access.errorStatus) {
-            return res.status(access.errorStatus).json({ error: access.errorMessage });
+            return next(new AppError(access.errorMessage, access.errorStatus));
         }
         res.json(access.labour);
     } catch (error) {
@@ -98,7 +100,7 @@ exports.getLabourBalance = async (req, res, next) => {
     try {
         const access = await ensureLabourAccess(req, req.params.id);
         if (access.errorStatus) {
-            return res.status(access.errorStatus).json({ error: access.errorMessage });
+            return next(new AppError(access.errorMessage, access.errorStatus));
         }
         const balance = await labourService.getLabourBalance(req.params.id, req.orgId);
         res.json(balance);
@@ -111,7 +113,7 @@ exports.getLabourStats = async (req, res, next) => {
     try {
         const access = await ensureLabourAccess(req, req.params.id);
         if (access.errorStatus) {
-            return res.status(access.errorStatus).json({ error: access.errorMessage });
+            return next(new AppError(access.errorMessage, access.errorStatus));
         }
 
         const { data, error } = await supabase.rpc('get_labour_stats', {
@@ -128,18 +130,18 @@ exports.getLabourStats = async (req, res, next) => {
 exports.createLabourer = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const payload = pickFields(req.body, LABOURER_ALLOWED_FIELDS);
         if (!payload.name || typeof payload.name !== 'string' || !payload.name.trim()) {
-            return res.status(400).json({ error: 'Labourer name is required' });
+            return next(AppError.badRequest('Labourer name is required'));
         }
 
         const dailyRate = Number.parseFloat(payload.daily_rate ?? 0);
         const ratePerMeter = Number.parseFloat(payload.rate_per_meter ?? 0);
         if (!Number.isFinite(dailyRate) || dailyRate < 0 || !Number.isFinite(ratePerMeter) || ratePerMeter < 0) {
-            return res.status(400).json({ error: 'Rates must be non-negative numbers' });
+            return next(AppError.badRequest('Rates must be non-negative numbers'));
         }
 
         const { data, error } = await supabase
@@ -156,7 +158,7 @@ exports.createLabourer = async (req, res, next) => {
             .single();
 
         if (error) {
-            console.error('[Create Labourer DB Error]:', error.message);
+            (req.log || logger).error({ err: error.message }, 'Create labourer DB error');
             throw error;
         }
 
@@ -180,19 +182,19 @@ exports.updateLabourer = async (req, res, next) => {
         const updates = pickFields(req.body, LABOURER_ALLOWED_FIELDS.filter(f => f !== 'user_id'));
 
         if (Object.keys(updates).length === 0) {
-            return res.status(400).json({ error: 'No valid fields provided for update' });
+            return next(AppError.badRequest('No valid fields provided for update'));
         }
         if (updates.daily_rate !== undefined) {
             const val = Number.parseFloat(updates.daily_rate);
             if (!Number.isFinite(val) || val < 0) {
-                return res.status(400).json({ error: 'daily_rate must be a non-negative number' });
+                return next(AppError.badRequest('daily_rate must be a non-negative number'));
             }
             updates.daily_rate = val;
         }
         if (updates.rate_per_meter !== undefined) {
             const val = Number.parseFloat(updates.rate_per_meter);
             if (!Number.isFinite(val) || val < 0) {
-                return res.status(400).json({ error: 'rate_per_meter must be a non-negative number' });
+                return next(AppError.badRequest('rate_per_meter must be a non-negative number'));
             }
             updates.rate_per_meter = val;
         }
@@ -226,7 +228,7 @@ exports.getWorkHistory = async (req, res, next) => {
     try {
         const access = await ensureLabourAccess(req, req.params.id);
         if (access.errorStatus) {
-            return res.status(access.errorStatus).json({ error: access.errorMessage });
+            return next(new AppError(access.errorMessage, access.errorStatus));
         }
 
         const { data, error } = await supabase
@@ -248,7 +250,7 @@ exports.getLedger = async (req, res, next) => {
     try {
         const access = await ensureLabourAccess(req, req.params.id);
         if (access.errorStatus) {
-            return res.status(access.errorStatus).json({ error: access.errorMessage });
+            return next(new AppError(access.errorMessage, access.errorStatus));
         }
         const ledger = await labourService.getLabourLedger(req.params.id, req.orgId);
         res.json(ledger);
@@ -280,7 +282,7 @@ exports.deleteLabourer = async (req, res, next) => {
             .eq('is_deleted', false);
 
         if (cascadeError) {
-            console.error('[LabourController] Cascade soft-delete failed:', cascadeError.message);
+            (req.log || logger).error({ err: cascadeError.message, labourerId: id }, 'LabourController cascade soft-delete failed');
         }
 
         await logAudit({

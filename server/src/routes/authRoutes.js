@@ -1,18 +1,13 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
 const supabase = require('../config/supabase');
+const { signupLimiter } = require('../middlewares/rateLimiters');
+const { validate } = require('../middlewares/validate');
+const { registerSupervisorSchema } = require('../validators/schemas');
+const { logger } = require('../utils/logger');
 
 const router = express.Router();
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-const signupLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 10,
-    message: { error: 'Too many signup attempts from this IP, please try again after 15 minutes' },
-    standardHeaders: true,
-    legacyHeaders: false,
-});
 
 /**
  * POST /api/auth/register-supervisor
@@ -21,8 +16,9 @@ const signupLimiter = rateLimit({
  * strictly in server-controlled DB tables (profiles + user_roles).
  * Any client-supplied role or organization_id is completely ignored.
  */
-router.post('/register-supervisor', signupLimiter, async (req, res) => {
+router.post('/register-supervisor', signupLimiter, validate({ body: registerSupervisorSchema }), async (req, res) => {
     const { email, password, fullName, phone } = req.body || {};
+    const log = req.log || logger;
 
     const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     const cleanName = typeof fullName === 'string' ? fullName.trim() : '';
@@ -44,11 +40,11 @@ router.post('/register-supervisor', signupLimiter, async (req, res) => {
     const rollback = async () => {
         if (createdOrgId) {
             const { error } = await supabase.from('organizations').delete().eq('id', createdOrgId);
-            if (error) console.error('[AuthRoutes] Org rollback failed:', error.message);
+            if (error) log.error({ err: error.message, orgId: createdOrgId }, 'AuthRoutes org rollback failed');
         }
         if (createdUserId) {
             const { error } = await supabase.auth.admin.deleteUser(createdUserId);
-            if (error) console.error('[AuthRoutes] Auth user rollback failed:', error.message);
+            if (error) log.error({ err: error.message, userId: createdUserId }, 'AuthRoutes user rollback failed');
         }
     };
 
@@ -83,7 +79,7 @@ router.post('/register-supervisor', signupLimiter, async (req, res) => {
             .single();
 
         if (orgError || !org?.id) {
-            console.error('[AuthRoutes] Organization creation failed:', orgError?.message);
+            log.error({ err: orgError?.message }, 'AuthRoutes organization creation failed');
             await rollback();
             return res.status(500).json({ error: 'Failed to initialize organization' });
         }
@@ -104,7 +100,7 @@ router.post('/register-supervisor', signupLimiter, async (req, res) => {
             );
 
         if (profileError) {
-            console.error('[AuthRoutes] Profile upsert failed:', profileError.message);
+            log.error({ err: profileError.message }, 'AuthRoutes profile upsert failed');
             await rollback();
             return res.status(500).json({ error: 'Failed to initialize user profile' });
         }
@@ -118,7 +114,7 @@ router.post('/register-supervisor', signupLimiter, async (req, res) => {
             );
 
         if (roleError) {
-            console.error('[AuthRoutes] Role assignment failed:', roleError.message);
+            log.error({ err: roleError.message }, 'AuthRoutes role assignment failed');
             await rollback();
             return res.status(500).json({ error: 'Failed to assign supervisor role' });
         }
@@ -130,7 +126,7 @@ router.post('/register-supervisor', signupLimiter, async (req, res) => {
             .neq('role', 'supervisor');
 
         if (cleanupError) {
-            console.warn('[AuthRoutes] Default role cleanup warning:', cleanupError.message);
+            log.warn({ err: cleanupError.message }, 'AuthRoutes default role cleanup warning');
         }
 
         return res.status(201).json({
@@ -139,7 +135,7 @@ router.post('/register-supervisor', signupLimiter, async (req, res) => {
             message: 'Supervisor account created successfully'
         });
     } catch (error) {
-        console.error('[AuthRoutes] register-supervisor unexpected error:', error.message);
+        log.error({ err: error.message }, 'AuthRoutes register-supervisor unexpected error');
         await rollback();
         return res.status(500).json({ error: 'Failed to register supervisor account' });
     }

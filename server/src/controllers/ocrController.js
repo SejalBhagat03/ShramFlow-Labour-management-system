@@ -1,4 +1,6 @@
 const ocrService = require('../services/ocrService');
+const AppError = require('../core/AppError');
+const { logger } = require('../utils/logger');
 
 const MAX_BASE64_LENGTH = Math.ceil(10 * 1024 * 1024 * 4 / 3) + 256; // ~10 MB decoded binary
 
@@ -8,11 +10,11 @@ const MAX_BASE64_LENGTH = Math.ceil(10 * 1024 * 1024 * 4 / 3) + 256; // ~10 MB d
 exports.scanImage = async (req, res, next) => {
     try {
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         if (!req.file) {
-            return res.status(400).json({ error: 'No image file uploaded. Please upload a valid image.' });
+            return next(AppError.badRequest('No image file uploaded. Please upload a valid image.', 'IMAGE_REQUIRED'));
         }
 
         const result = await ocrService.scanAndParseImage(req.file.buffer, req.orgId);
@@ -22,7 +24,7 @@ exports.scanImage = async (req, res, next) => {
             ...result
         });
     } catch (error) {
-        console.error('[OcrController] scanImage Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'OCR scanImage error');
         next(error);
     }
 };
@@ -33,15 +35,15 @@ exports.scanImage = async (req, res, next) => {
 exports.parseDiaryImage = async (req, res, next) => {
     try {
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
-        const { imageBase64 } = req.body;
+        const { imageBase64 } = req.body || {};
         if (!imageBase64 || typeof imageBase64 !== 'string') {
-            return res.status(400).json({ error: 'Missing imageBase64 data' });
+            return next(AppError.badRequest('Missing imageBase64 data', 'IMAGE_REQUIRED'));
         }
         if (imageBase64.length > MAX_BASE64_LENGTH) {
-            return res.status(413).json({ error: 'Image exceeds the 10 MB size limit' });
+            return next(AppError.payloadTooLarge('Image exceeds the 10 MB size limit', 'IMAGE_TOO_LARGE'));
         }
 
         let base64Data = imageBase64;
@@ -62,13 +64,13 @@ exports.parseDiaryImage = async (req, res, next) => {
             message: `Successfully parsed ${result.entries?.length || 0} entries.`
         });
     } catch (error) {
-        console.error('[OcrController] parseDiaryImage Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'OCR parseDiaryImage error');
         const msg = error?.message || '';
         if (msg.includes('leaked')) {
-            return res.status(500).json({ error: 'AI API key rejected as leaked. Please update GEMINI_API_KEY.' });
+            return next(new AppError('AI API key rejected as leaked. Please update GEMINI_API_KEY.', 500, 'AI_KEY_INVALID'));
         }
         if (msg.includes('quota') || msg.includes('429')) {
-            return res.status(429).json({ error: 'API quota exceeded. Please try again shortly.' });
+            return next(AppError.tooManyRequests('API quota exceeded. Please try again shortly.', 'AI_QUOTA_EXCEEDED'));
         }
         next(error);
     }

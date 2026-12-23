@@ -2,7 +2,9 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const ocrController = require('../controllers/ocrController');
+const AppError = require('../core/AppError');
 const { protect, authorize } = require('../middlewares/authMiddleware');
+const { aiUserLimiter } = require('../middlewares/rateLimiters');
 
 const ALLOWED_MIME_TYPES = new Set([
     'image/jpeg',
@@ -13,26 +15,21 @@ const ALLOWED_MIME_TYPES = new Set([
     'image/heif'
 ]);
 
-// Configure multer to store uploaded image files in a bounded memory buffer
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: {
-        fileSize: 10 * 1024 * 1024 // 10 MB limit
+        fileSize: 10 * 1024 * 1024
     },
-    fileFilter: (req, file, cb) => {
+    fileFilter: (_req, file, cb) => {
         if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
-            const err = new Error('Only image files (JPEG, PNG, WebP, HEIC) are allowed');
-            err.statusCode = 400;
-            return cb(err, false);
+            return cb(AppError.badRequest('Only image files (JPEG, PNG, WebP, HEIC) are allowed', 'INVALID_FILE_TYPE'), false);
         }
         cb(null, true);
     }
 });
 
-// Route for parsing diary image using standard base64 payloads
-router.post('/parse-diary', protect, authorize(['supervisor', 'admin']), ocrController.parseDiaryImage);
-
-// Route for uploading files (multipart/form-data) for local Tesseract OCR + AI parsing
-router.post('/scan', protect, authorize(['supervisor', 'admin']), upload.single('image'), ocrController.scanImage);
+// Rate limiter runs AFTER protect so limits apply per account (not shared site NAT IP)
+router.post('/parse-diary', protect, authorize(['supervisor', 'admin']), aiUserLimiter, ocrController.parseDiaryImage);
+router.post('/scan', protect, authorize(['supervisor', 'admin']), aiUserLimiter, upload.single('image'), ocrController.scanImage);
 
 module.exports = router;

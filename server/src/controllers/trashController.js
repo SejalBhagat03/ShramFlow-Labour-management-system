@@ -1,8 +1,14 @@
 const supabase = require('../config/supabase');
+const AppError = require('../core/AppError');
 
-/**
- * Get all trashed items for the organization
- */
+const TABLE_MAP = {
+    Labourer: 'labourers',
+    WorkEntry: 'work_entries',
+    Payment: 'payments',
+    Project: 'projects',
+    WorkDispute: 'work_acknowledgments'
+};
+
 exports.getTrashItems = async (req, res, next) => {
     try {
         const { data, error } = await supabase
@@ -12,21 +18,16 @@ exports.getTrashItems = async (req, res, next) => {
             .order('deleted_at', { ascending: false });
 
         if (error) throw error;
-
         res.json(data);
     } catch (error) {
         next(error);
     }
 };
 
-/**
- * Restore an item from the trash
- */
 exports.restoreItem = async (req, res, next) => {
     try {
         const { id } = req.params;
 
-        // 1. Get the trash record
         const { data: trashRecord, error: fetchError } = await supabase
             .from('trash')
             .select('*')
@@ -35,26 +36,15 @@ exports.restoreItem = async (req, res, next) => {
             .single();
 
         if (fetchError || !trashRecord) {
-            return res.status(404).json({ error: 'Trash record not found' });
+            return next(AppError.notFound('Trash record not found'));
         }
 
         const { entity_type, entity_id } = trashRecord;
-        
-        // Map entity types to table names
-        const tableMap = {
-            'Labourer': 'labourers',
-            'WorkEntry': 'work_entries',
-            'Payment': 'payments',
-            'Project': 'projects',
-            'WorkDispute': 'work_acknowledgments'
-        };
-
-        const tableName = tableMap[entity_type];
+        const tableName = TABLE_MAP[entity_type];
         if (!tableName) {
-            return res.status(400).json({ error: 'Unknown entity type' });
+            return next(AppError.badRequest('Unknown entity type', 'UNKNOWN_ENTITY_TYPE'));
         }
 
-        // 2. Restore in the original table
         const { error: restoreError } = await supabase
             .from(tableName)
             .update({ is_deleted: false, deleted_at: null })
@@ -63,7 +53,6 @@ exports.restoreItem = async (req, res, next) => {
 
         if (restoreError) throw restoreError;
 
-        // 3. Delete from trash (scoped to org)
         const { error: deleteError } = await supabase
             .from('trash')
             .delete()
@@ -78,14 +67,10 @@ exports.restoreItem = async (req, res, next) => {
     }
 };
 
-/**
- * Permanently delete an item
- */
 exports.permanentDelete = async (req, res, next) => {
     try {
         const { id } = req.params;
 
-        // 1. Get the trash record
         const { data: trashRecord, error: fetchError } = await supabase
             .from('trash')
             .select('*')
@@ -94,33 +79,22 @@ exports.permanentDelete = async (req, res, next) => {
             .single();
 
         if (fetchError || !trashRecord) {
-            return res.status(404).json({ error: 'Trash record not found' });
+            return next(AppError.notFound('Trash record not found'));
         }
 
         const { entity_type, entity_id } = trashRecord;
-        
-        const tableMap = {
-            'Labourer': 'labourers',
-            'WorkEntry': 'work_entries',
-            'Payment': 'payments',
-            'Project': 'projects',
-            'WorkDispute': 'work_acknowledgments'
-        };
+        const tableName = TABLE_MAP[entity_type];
 
-        const tableName = tableMap[entity_type];
-
-        // 2. Delete from original table (permanently)
         if (tableName) {
             const { error: permDeleteError } = await supabase
                 .from(tableName)
                 .delete()
                 .eq('id', entity_id)
                 .eq('organization_id', req.orgId);
-            
+
             if (permDeleteError) throw permDeleteError;
         }
 
-        // 3. Delete from trash (scoped to org)
         const { error: deleteError } = await supabase
             .from('trash')
             .delete()

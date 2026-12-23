@@ -1,0 +1,546 @@
+openapi: 3.1.0
+info:
+  title: ShramFlow Labour Management API
+  version: 1.1.0-stable
+  description: |
+    Shared REST API for ShramFlow Web (React) and future Mobile (React Native) clients.
+    Mounted identically at both `/api` (backward-compatible) and `/api/v1` (recommended for new mobile clients).
+servers:
+  - url: http://localhost:5001/api/v1
+    description: Local development (versioned)
+  - url: http://localhost:5001/api
+    description: Local development (legacy alias)
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Supabase Auth access token. Roles and organization_id are resolved strictly from public.user_roles and public.profiles.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._:/-]+$'
+      description: Stable client-generated key (e.g. `offline-<uuid>`) preventing duplicate work entries, payments, or trigger side effects on retries.
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      schema:
+        type: string
+      description: Optional ISO timestamp matching the record's `updated_at` for optimistic concurrency control (returns 409 CONFLICT on mismatch).
+    XRequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+        pattern: '^[A-Za-z0-9._-]+$'
+      description: Optional request correlation ID echoed back in the response header and error payload.
+  headers:
+    X-Request-Id:
+      schema:
+        type: string
+    X-Idempotent-Replay:
+      schema:
+        type: string
+        enum: ['true']
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+        message:
+          type: string
+        code:
+          type: string
+        details:
+          description: Validation issue array or dev-only error stack
+        requestId:
+          type: string
+        serverRecord:
+          type: object
+          description: Current server copy returned on 409 CONFLICT
+    Pagination:
+      type: object
+      properties:
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+        totalPages:
+          type: integer
+    WorkEntryCreate:
+      type: object
+      required: [labourer_id, date]
+      properties:
+        labourer_id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+        date:
+          type: string
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+        task_type:
+          type: string
+        meters:
+          type: number
+          minimum: 0
+        work_done:
+          type: number
+          minimum: 0
+        hours:
+          type: number
+          minimum: 0
+        rate_applied:
+          type: number
+          exclusiveMinimum: 0
+          description: Ignored for labour self-submissions; server resolves project/labourer rate.
+        amount:
+          type: number
+          exclusiveMinimum: 0
+          description: Optional lump-sum override (authorized supervisors only, audited). Ignored for labour self-submissions.
+        location:
+          type: string
+        description:
+          type: string
+        idempotency_key:
+          type: string
+    WorkEntryUpdate:
+      type: object
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        date:
+          type: string
+        task_type:
+          type: string
+        meters:
+          type: number
+          minimum: 0
+        work_done:
+          type: number
+          minimum: 0
+        hours:
+          type: number
+          minimum: 0
+        rate_applied:
+          type: number
+          exclusiveMinimum: 0
+        amount:
+          type: number
+          exclusiveMinimum: 0
+        location:
+          type: string
+        description:
+          type: string
+        editReason:
+          type: string
+        expected_updated_at:
+          type: string
+          format: date-time
+paths:
+  /health:
+    get:
+      summary: Service and database health check
+      security: []
+      responses:
+        '200':
+          description: Healthy
+        '503':
+          description: Degraded (database unreachable)
+  /auth/register-supervisor:
+    post:
+      summary: Self-register a new supervisor with an isolated organization
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, fullName]
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 6
+                fullName:
+                  type: string
+                phone:
+                  type: string
+      responses:
+        '201':
+          description: Created
+        '400':
+          description: Validation error
+        '409':
+          description: Account already exists
+        '429':
+          description: Signup rate limit exceeded (10/15m per IP)
+  /work:
+    get:
+      summary: List work entries (labour users see only their own)
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, pending, submitted, approved, rejected, paid, flagged] }
+        - name: labourer_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 120 }
+      responses:
+        '200':
+          description: Paginated work entries
+        '401':
+          description: Unauthorized
+    post:
+      summary: Create a single work entry (idempotent, server-calculated paise amount)
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/XRequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WorkEntryCreate' }
+      responses:
+        '201':
+          description: Created
+        '200':
+          description: Idempotent replay (`X-Idempotent-Replay: true`)
+        '404':
+          description: Cross-org or missing labourer/project
+        '503':
+          description: Required migration not applied
+  /work/bulk:
+    post:
+      summary: Bulk create up to 200 work entries with stable per-row idempotency keys
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                idempotency_key: { type: string }
+                entries:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items: { $ref: '#/components/schemas/WorkEntryCreate' }
+      responses:
+        '201':
+          description: Created
+        '200':
+          description: Full idempotent replay
+  /work/undo:
+    post:
+      summary: Undo most recent unpaid work entry within 10-minute window
+      responses:
+        '200': { description: Undone }
+        '409': { description: Already paid }
+  /work/export-weekly:
+    get:
+      summary: Export formula-safe weekly CSV report (IST)
+      responses:
+        '200': { description: text/csv }
+  /work/smart-split:
+    post:
+      summary: Calculate EquiFlow work distribution across org labourers
+      responses:
+        '200': { description: Recommendations }
+        '404': { description: Cross-org or missing labourer }
+  /work/{id}:
+    put:
+      summary: Update an unpaid work entry (recalculates amount in paise)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WorkEntryUpdate' }
+      responses:
+        '200': { description: Updated }
+        '409': { description: Paid entry or stale If-Match conflict }
+    delete:
+      summary: Soft-delete work entry into recycle bin
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Moved to Recycle Bin }
+  /work/{id}/status:
+    patch:
+      summary: Transition work entry status (cannot set paid directly)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [draft, pending, submitted, approved, rejected] }
+                rejected_reason: { type: string }
+                expected_updated_at: { type: string, format: date-time }
+      responses:
+        '200': { description: Updated }
+        '409': { description: Invalid transition or stale If-Match conflict }
+  /work/acknowledgments:
+    get:
+      summary: Fetch pending work acknowledgments
+      responses:
+        '200': { description: Pending acknowledgments }
+  /work/acknowledgments/{id}:
+    post:
+      summary: Labourer confirms or disputes a work acknowledgment
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Updated }
+  /labourers:
+    get:
+      summary: List labourers (supervisor)
+      responses:
+        '200': { description: Paginated labourers }
+    post:
+      summary: Create labourer (supervisor)
+      responses:
+        '201': { description: Created }
+  /labourers/create-user:
+    post:
+      summary: Create Supabase Auth login for a labourer bound to caller organization
+      responses:
+        '201': { description: Account created }
+  /labourers/{id}:
+    get:
+      summary: Get labourer record
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+    patch:
+      summary: Update labourer record
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+    delete:
+      summary: Soft-delete labourer
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Moved to Recycle Bin } }
+  /labourers/{id}/balance:
+    get:
+      summary: Get labourer balance
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /labourers/{id}/stats:
+    get:
+      summary: Get labourer earnings stats
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /labourers/{id}/history:
+    get:
+      summary: Get labourer work history
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /labourers/{id}/ledger:
+    get:
+      summary: Get labourer transaction ledger (integer-paise running balance)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /payment/create-order:
+    post:
+      summary: Create Razorpay order (idempotent)
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '201': { description: Order created }
+        '200': { description: Idempotent replay }
+  /payment/verify:
+    post:
+      summary: Verify Razorpay HMAC-SHA256 signature (constant-time)
+      responses:
+        '200': { description: Verified (or alreadyVerified replay) }
+        '400': { description: Invalid signature }
+  /payment/manual:
+    post:
+      summary: Record manual cash/bank/UPI payment (idempotent)
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '201': { description: Recorded }
+        '200': { description: Idempotent replay }
+  /payment/auto-settle:
+    post:
+      summary: Atomically settle approved unpaid work entries via settle_work_entries_atomic RPC
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
+      responses:
+        '200': { description: Settlement summary (`X-Idempotent-Replay: true` on replay) }
+        '503': { description: RPC migration not deployed }
+  /projects:
+    get:
+      summary: List active organization projects
+      responses: { '200': { description: OK } }
+    post:
+      summary: Create project
+      responses: { '201': { description: Created } }
+  /projects/pulse:
+    get:
+      summary: Get projects with pulse metrics
+      responses: { '200': { description: OK } }
+  /projects/{id}:
+    get:
+      summary: Get project by ID
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+    delete:
+      summary: Soft-delete project
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Moved to trash } }
+  /projects/{id}/intelligence:
+    get:
+      summary: Get project health and predictive insights
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: OK } }
+  /ocr/scan:
+    post:
+      summary: Multipart image upload for Tesseract (eng+hin) + AI structuring (per-user limited)
+      responses: { '200': { description: Parsed entries } }
+  /ocr/parse-diary:
+    post:
+      summary: Base64 image OCR parsing (15 MB body limit, per-user limited)
+      responses: { '200': { description: Parsed entries } }
+  /reconciliation/report:
+    get:
+      summary: Analyze submitted claims against historical daily averages
+      responses: { '200': { description: Report } }
+  /reconciliation/apply/{id}:
+    post:
+      summary: Approve and adjust a submitted claim (recalculates amount in paise)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Approved } }
+  /chat:
+    post:
+      summary: Role-aware ShramFlow AI assistant (provider-agnostic module, per-user limited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                messages: { type: array }
+                language: { type: string, enum: [en, hi] }
+      responses:
+        '200':
+          description: '{ "message": "..." }'
+        '429': { description: AI quota exceeded or user rate-limited }
+        '503': { description: AI provider not configured }
+  /translate:
+    post:
+      summary: Translate text between English and Hindi (provider-agnostic module, per-user limited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, maxLength: 5000 }
+                targetLang: { type: string, enum: [en, hi] }
+      responses:
+        '200':
+          description: '{ "translatedText": "...", "isFallback": false }'
+        '503':
+          description: '{ "error": "...", "translatedText": "...", "isFallback": true }'
+  /audit:
+    get:
+      summary: Fetch recent organization audit logs
+      responses: { '200': { description: Audit entries } }
+  /history/{entityType}/{entityId}:
+    get:
+      summary: Fetch edit history for an entity
+      parameters:
+        - name: entityType
+          in: path
+          required: true
+          schema: { type: string }
+        - name: entityId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses: { '200': { description: Edit history } }
+  /command-center:
+    get:
+      summary: Fetch supervisor command center insights
+      responses: { '200': { description: Insights } }
+  /trash:
+    get:
+      summary: List recycle bin items
+      responses: { '200': { description: OK } }
+  /trash/restore/{id}:
+    post:
+      summary: Restore item from recycle bin
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Restored } }
+  /trash/{id}:
+    delete:
+      summary: Permanently delete recycle bin item
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Deleted } }
+  /users:
+    get:
+      summary: List all users (superadmin only)
+      responses: { '200': { description: Paginated users } }
+  /users/{userId}/role:
+    patch:
+      summary: Update user role in user_roles (superadmin only)
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Updated } }
+  /users/{userId}:
+    delete:
+      summary: Delete user account (superadmin only; cannot self-delete)
+      parameters: [{ name: userId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: Deleted } }

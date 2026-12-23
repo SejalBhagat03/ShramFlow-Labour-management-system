@@ -1,5 +1,8 @@
 const supabase = require('../config/supabase');
+const AppError = require('../core/AppError');
 const { clampPagination } = require('../utils/helpers');
+const { logger } = require('../utils/logger');
+const { sanitizeSearchTerm } = require('../validators/schemas');
 
 /**
  * Get all users across all organizations (SuperAdmin only)
@@ -7,7 +10,7 @@ const { clampPagination } = require('../utils/helpers');
 exports.getAllUsers = async (req, res, next) => {
     try {
         const { page, limit, from, to } = clampPagination(req.query.page, req.query.limit, 50, 100);
-        const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+        const search = sanitizeSearchTerm(req.query.search || '');
 
         let query = supabase
             .from('profiles')
@@ -47,7 +50,7 @@ exports.getAllUsers = async (req, res, next) => {
             }
         });
     } catch (error) {
-        console.error('[UserController] Get All Users Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'UserController getAllUsers error');
         next(error);
     }
 };
@@ -62,11 +65,9 @@ exports.updateUserRole = async (req, res, next) => {
         const { role } = req.body;
 
         if (!['superadmin', 'supervisor', 'labour'].includes(role)) {
-            return res.status(400).json({ error: 'Invalid role' });
+            return next(AppError.badRequest('Invalid role', 'INVALID_ROLE'));
         }
 
-        // Upsert new role using the real composite unique constraint (user_id, role),
-        // then remove any other roles for that user so role changes replace instead of accumulate.
         const { error: upsertErr } = await supabase
             .from('user_roles')
             .upsert({ user_id: userId, role }, { onConflict: 'user_id,role' });
@@ -80,12 +81,12 @@ exports.updateUserRole = async (req, res, next) => {
             .neq('role', role);
 
         if (cleanupErr) {
-            console.warn('[UserController] Old role cleanup warning:', cleanupErr.message);
+            (req.log || logger).warn({ err: cleanupErr.message, userId }, 'Old role cleanup warning');
         }
 
         res.json({ message: `User role updated to ${role} successfully` });
     } catch (error) {
-        console.error('[UserController] Update Role Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'UserController updateUserRole error');
         next(error);
     }
 };
@@ -98,7 +99,7 @@ exports.deleteUser = async (req, res, next) => {
         const { userId } = req.params;
 
         if (userId === req.user.id) {
-            return res.status(400).json({ error: 'You cannot delete your own account' });
+            return next(AppError.badRequest('You cannot delete your own account', 'SELF_DELETE_FORBIDDEN'));
         }
 
         const { error: authErr } = await supabase.auth.admin.deleteUser(userId);
@@ -106,7 +107,7 @@ exports.deleteUser = async (req, res, next) => {
 
         res.json({ message: 'User deleted successfully' });
     } catch (error) {
-        console.error('[UserController] Delete User Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'UserController deleteUser error');
         next(error);
     }
 };

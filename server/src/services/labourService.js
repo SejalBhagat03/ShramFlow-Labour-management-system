@@ -1,5 +1,6 @@
 const supabase = require('../config/supabase');
 const { toPaise, fromPaise } = require('../utils/helpers');
+const { logger } = require('../utils/logger');
 
 /**
  * LabourService
@@ -94,7 +95,7 @@ class LabourService {
             if (error) throw error;
             return Number(data || 0);
         } catch (error) {
-            console.error('[LabourService.getLabourBalance] Error:', error);
+            logger.error({ err: error, labourId }, 'LabourService getLabourBalance error');
             // Fallback to manual calculation if RPC fails
             const ledger = await this.getLabourLedger(labourId, orgId);
             return ledger.balance;

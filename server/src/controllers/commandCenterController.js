@@ -1,4 +1,6 @@
 const commandCenterService = require('../services/commandCenterService');
+const AppError = require('../core/AppError');
+const { logger } = require('../utils/logger');
 
 /**
  * commandCenterController
@@ -7,13 +9,13 @@ const commandCenterService = require('../services/commandCenterService');
 exports.getDashboardData = async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Organization context required' });
+            return next(AppError.forbidden('Organization context required', 'ORG_REQUIRED'));
         }
 
         const data = await commandCenterService.getInsights(req.orgId, req.user.id);
         res.json(data);
     } catch (error) {
-        console.error('[CommandCenter] Controller Error:', error);
+        (req.log || logger).error({ err: error }, 'CommandCenter controller error');
         next(error);
     }
 };

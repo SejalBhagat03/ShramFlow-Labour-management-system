@@ -1,14 +1,15 @@
 const reconciliationService = require('../services/reconciliationService');
 const supabase = require('../config/supabase');
-const { logAudit } = require('../utils/logger');
+const AppError = require('../core/AppError');
+const { logAudit, logger } = require('../utils/logger');
+const { calculateAmount } = require('../utils/helpers');
 
 exports.getReconciliationReport = async (req, res, next) => {
     try {
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
-        // Fetch pending claims (submitted status)
         const { data: claims, error } = await supabase
             .from('work_entries')
             .select('*, labourers(name), projects(name)')
@@ -22,7 +23,6 @@ exports.getReconciliationReport = async (req, res, next) => {
             return res.json({ message: 'No pending claims found', results: [] });
         }
 
-        // Analyze claims
         const reconciledData = await reconciliationService.reconcileClaims(claims, req.orgId);
 
         res.json({
@@ -30,7 +30,7 @@ exports.getReconciliationReport = async (req, res, next) => {
             results: reconciledData
         });
     } catch (error) {
-        console.error('[ReconciliationController] getReconciliationReport Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'Reconciliation getReport error');
         next(error);
     }
 };
@@ -38,7 +38,7 @@ exports.getReconciliationReport = async (req, res, next) => {
 exports.applyReconciliation = async (req, res, next) => {
     try {
         if (!req.orgId || req.orgId === 'null') {
-            return res.status(403).json({ error: 'Invalid organization context' });
+            return next(AppError.forbidden('Invalid organization context', 'ORG_REQUIRED'));
         }
 
         const { id } = req.params;
@@ -46,15 +46,14 @@ exports.applyReconciliation = async (req, res, next) => {
 
         const numericAdjusted = Number(adjustedAmount);
         if (!Number.isFinite(numericAdjusted) || numericAdjusted < 0) {
-            return res.status(400).json({ error: 'adjustedAmount must be a non-negative number' });
+            return next(AppError.badRequest('adjustedAmount must be a non-negative number', 'INVALID_AMOUNT'));
         }
 
         const numericTrust = Number(trustScore);
         if (!Number.isFinite(numericTrust) || numericTrust < 0 || numericTrust > 100) {
-            return res.status(400).json({ error: 'trustScore must be between 0 and 100' });
+            return next(AppError.badRequest('trustScore must be between 0 and 100', 'INVALID_TRUST_SCORE'));
         }
 
-        // Fetch existing entry to verify it is still 'submitted' and recalculate amount
         const { data: existing, error: fetchError } = await supabase
             .from('work_entries')
             .select('*')
@@ -65,14 +64,14 @@ exports.applyReconciliation = async (req, res, next) => {
 
         if (fetchError) throw fetchError;
         if (!existing) {
-            return res.status(404).json({ error: 'Work entry not found' });
+            return next(AppError.notFound('Work entry not found'));
         }
         if (existing.status !== 'submitted') {
-            return res.status(409).json({ error: `Only submitted claims can be reconciled (current status: ${existing.status})` });
+            return next(AppError.conflict(`Only submitted claims can be reconciled (current status: ${existing.status})`, 'INVALID_STATUS'));
         }
 
         const rate = Number(existing.rate_applied) || 0;
-        const recalculatedAmount = rate > 0 ? Math.round(numericAdjusted * rate * 100) / 100 : existing.amount;
+        const recalculatedAmount = rate > 0 ? calculateAmount(numericAdjusted, rate) : existing.amount;
         const safeFlag = typeof flag === 'string' && flag.trim() ? flag.trim().slice(0, 200) : null;
 
         const { data, error } = await supabase
@@ -81,6 +80,7 @@ exports.applyReconciliation = async (req, res, next) => {
                 meters: numericAdjusted,
                 work_done: numericAdjusted,
                 amount: recalculatedAmount,
+                wage_amount: recalculatedAmount,
                 flags: safeFlag ? [safeFlag, `TrustScore: ${numericTrust}`] : [`TrustScore: ${numericTrust}`],
                 status: 'approved',
                 approved_by: req.user.id,
@@ -108,9 +108,8 @@ exports.applyReconciliation = async (req, res, next) => {
             data,
             message: 'Claim reconciled and approved'
         });
-
     } catch (error) {
-        console.error('[ReconciliationController] applyReconciliation Error:', error.message);
+        (req.log || logger).error({ err: error.message }, 'Reconciliation apply error');
         next(error);
     }
 };

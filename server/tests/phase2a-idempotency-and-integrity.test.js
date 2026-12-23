@@ -17,6 +17,16 @@ const loggerPath = require.resolve('../src/utils/logger');
 const workControllerPath = require.resolve('../src/controllers/workController');
 const paymentControllerPath = require.resolve('../src/controllers/paymentController');
 
+const { errorHandler } = require('../src/middlewares/errorMiddleware');
+
+function makeNext(req, res) {
+    return (err) => {
+        if (err) {
+            errorHandler(err, req, res, () => {});
+        }
+    };
+}
+
 function createRes() {
     return {
         statusCode: 200,
@@ -291,7 +301,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             }
         };
         const res = createRes();
-        await controller.createWorkEntry(req, res, (e) => { throw e; });
+        await controller.createWorkEntry(req, res, makeNext(req, res));
 
         assert.equal(res.statusCode, 201);
         assert.equal(res.body.supervisor_id, SUP_USER);
@@ -316,8 +326,8 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
         };
         const res1 = createRes();
         const res2 = createRes();
-        await controller.createWorkEntry(req, res1, (e) => { throw e; });
-        await controller.createWorkEntry(req, res2, (e) => { throw e; });
+        await controller.createWorkEntry(req, res1, makeNext(req, res1));
+        await controller.createWorkEntry(req, res2, makeNext(req, res2));
 
         assert.equal(res1.statusCode, 201);
         assert.equal(res2.statusCode, 200);
@@ -341,7 +351,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             }
         };
         const res = createRes();
-        await controller.createWorkEntry(req, res, (e) => { throw e; });
+        await controller.createWorkEntry(req, res, makeNext(req, res));
 
         assert.equal(res.statusCode, 200);
         assert.equal(res.headers['x-idempotent-replay'], 'true');
@@ -365,7 +375,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             }
         };
         const res = createRes();
-        await controller.createWorkEntry(req, res, (e) => { throw e; });
+        await controller.createWorkEntry(req, res, makeNext(req, res));
 
         assert.equal(res.statusCode, 201);
         assert.equal(res.body.labourer_id, 'lab-a');
@@ -389,7 +399,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             }
         };
         const res = createRes();
-        await controller.createWorkEntry(req, res, (e) => { throw e; });
+        await controller.createWorkEntry(req, res, makeNext(req, res));
 
         assert.equal(res.statusCode, 201);
         assert.equal(res.body.amount, 500.25);
@@ -409,7 +419,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             body: { labourer_id: 'lab-b', date: '2026-12-23', meters: 3 }
         };
         const resLab = createRes();
-        await controller.createWorkEntry(reqLab, resLab, (e) => { throw e; });
+        await controller.createWorkEntry(reqLab, resLab, makeNext(reqLab, resLab));
         assert.equal(resLab.statusCode, 404);
 
         const reqProj = {
@@ -420,7 +430,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             body: { labourer_id: 'lab-a', project_id: 'proj-b', date: '2026-12-23', meters: 3 }
         };
         const resProj = createRes();
-        await controller.createWorkEntry(reqProj, resProj, (e) => { throw e; });
+        await controller.createWorkEntry(reqProj, resProj, makeNext(reqProj, resProj));
         assert.equal(resProj.statusCode, 404);
         assert.equal(db.work_entries.length, 0);
     });
@@ -450,7 +460,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
         };
 
         const res1 = createRes();
-        await controller.bulkCreateWorkEntries(req, res1, (e) => { throw e; });
+        await controller.bulkCreateWorkEntries(req, res1, makeNext(req, res1));
         assert.equal(res1.statusCode, 201);
         assert.equal(res1.body.length, 2);
         assert.equal(res1.body[0].id, 'we-existing-0');
@@ -460,7 +470,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
         assert.equal(db.work_entries.length, 2);
 
         const res2 = createRes();
-        await controller.bulkCreateWorkEntries(req, res2, (e) => { throw e; });
+        await controller.bulkCreateWorkEntries(req, res2, makeNext(req, res2));
         assert.equal(res2.statusCode, 200);
         assert.equal(res2.headers['x-idempotent-replay'], 'true');
         assert.equal(db.work_entries.length, 2);
@@ -490,7 +500,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             body: { meters: 5 }
         };
         const staleRes = createRes();
-        await controller.updateWorkEntry(staleReq, staleRes, (e) => { throw e; });
+        await controller.updateWorkEntry(staleReq, staleRes, makeNext(staleReq, staleRes));
         assert.equal(staleRes.statusCode, 409);
         assert.equal(staleRes.body.code, 'CONFLICT');
         assert.equal(staleRes.body.serverRecord.id, 'we-upd-1');
@@ -503,7 +513,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             body: { meters: 5 }
         };
         const freshRes = createRes();
-        await controller.updateWorkEntry(freshReq, freshRes, (e) => { throw e; });
+        await controller.updateWorkEntry(freshReq, freshRes, makeNext(freshReq, freshRes));
         assert.equal(freshRes.statusCode, 200);
         assert.equal(freshRes.body.amount, 750);
         assert.equal(freshRes.body.wage_amount, 750);
@@ -526,7 +536,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             user: { id: SUP_USER },
             headers: { 'if-match': '2026-12-23T06:00:00.000Z' },
             body: { status: 'approved' }
-        }, statRes, (e) => { throw e; });
+        }, statRes, makeNext({}, statRes));
         assert.equal(statRes.statusCode, 409);
         assert.equal(statRes.body.code, 'CONFLICT');
 
@@ -535,7 +545,7 @@ describe('Phase 2A workController: idempotency, ownership, paise math & conflict
             orgId: ORG_A,
             user: { id: SUP_USER },
             body: { labour_ids: ['lab-a', 'lab-b'], total_quantity: 10 }
-        }, splitRes, (e) => { throw e; });
+        }, splitRes, makeNext({}, splitRes));
         assert.equal(splitRes.statusCode, 404);
     });
 });
@@ -606,8 +616,8 @@ describe('Phase 2A paymentController: idempotency & atomic RPC settlement', () =
         };
         const res1 = createRes();
         const res2 = createRes();
-        await paymentController.createManualPayment(req, res1, (e) => { throw e; });
-        await paymentController.createManualPayment(req, res2, (e) => { throw e; });
+        await paymentController.createManualPayment(req, res1, makeNext(req, res1));
+        await paymentController.createManualPayment(req, res2, makeNext(req, res2));
 
         assert.equal(res1.statusCode, 201);
         assert.equal(res1.body.supervisor_id, SUP_USER);
@@ -631,7 +641,7 @@ describe('Phase 2A paymentController: idempotency & atomic RPC settlement', () =
             user: { id: SUP_USER },
             headers: { 'idempotency-key': 'settle-key-1' },
             body: { project_id: 'proj-a', method: 'upi' }
-        }, res, (e) => { throw e; });
+        }, res, makeNext({}, res));
 
         assert.equal(captured.name, 'settle_work_entries_atomic');
         assert.equal(captured.params._supervisor_id, SUP_USER);
@@ -647,7 +657,7 @@ describe('Phase 2A paymentController: idempotency & atomic RPC settlement', () =
             user: { id: SUP_USER },
             headers: {},
             body: { project_id: 'proj-other-org', method: 'cash' }
-        }, crossRes, (e) => { throw e; });
+        }, crossRes, makeNext({}, crossRes));
         assert.equal(crossRes.statusCode, 404);
 
         rpcHandler = async () => ({ data: null, error: { code: 'PGRST202', message: 'function not found' } });
@@ -657,7 +667,7 @@ describe('Phase 2A paymentController: idempotency & atomic RPC settlement', () =
             user: { id: SUP_USER },
             headers: {},
             body: { global: true, method: 'cash' }
-        }, missingRes, (e) => { throw e; });
+        }, missingRes, makeNext({}, missingRes));
         assert.equal(missingRes.statusCode, 503);
     });
 });

@@ -1,6 +1,7 @@
 const supabase = require('../config/supabase');
 const equiflowService = require('./equiflowService');
 const { getISTDateString } = require('../utils/helpers');
+const { logger } = require('../utils/logger');
 
 /**
  * commandCenterService
@@ -32,7 +33,7 @@ class CommandCenterService {
             ['approvedUnpaid', unpaidRes],
             ['activities', activitiesRes]
         ].forEach(([label, res]) => {
-            if (res.error) console.warn(`[CommandCenter] Query '${label}' warning:`, res.error.message);
+            if (res.error) logger.warn({ label, err: res.error.message }, 'CommandCenter query warning');
         });
 
         const projects = (projectsRes.data || []).filter(p => p.is_deleted !== true);

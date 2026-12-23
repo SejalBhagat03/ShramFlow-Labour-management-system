@@ -1,15 +1,20 @@
 const express = require('express');
 const router = express.Router();
 const supabase = require('../config/supabase');
+const AppError = require('../core/AppError');
 const { protect, authorize } = require('../middlewares/authMiddleware');
+const { writeUserLimiter } = require('../middlewares/rateLimiters');
+const { validate } = require('../middlewares/validate');
+const { idParamSchema, createProjectSchema } = require('../validators/schemas');
 const intelligenceService = require('../services/intelligenceService');
-const { getISTDateString, parsePositiveAmount } = require('../utils/helpers');
+const { getISTDateString } = require('../utils/helpers');
+const { logger } = require('../utils/logger');
 
 // Get projects with 'Pulse' metrics (budget used, today's workforce)
 router.get('/pulse', protect, authorize(['supervisor', 'admin']), async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Organization context required for Pulse metrics' });
+            return next(AppError.forbidden('Organization context required for Pulse metrics', 'ORG_REQUIRED'));
         }
 
         const { data, error } = await supabase
@@ -21,7 +26,7 @@ router.get('/pulse', protect, authorize(['supervisor', 'admin']), async (req, re
             .eq('organization_id', req.orgId);
 
         if (error) {
-            console.error('[ProjectPulse] DB Error:', error.message);
+            (req.log || logger).error({ err: error.message }, 'ProjectPulse DB error');
             throw error;
         }
 
@@ -54,7 +59,7 @@ router.get('/pulse', protect, authorize(['supervisor', 'admin']), async (req, re
 router.get('/', protect, authorize(['supervisor', 'admin']), async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Organization context required' });
+            return next(AppError.forbidden('Organization context required', 'ORG_REQUIRED'));
         }
 
         const { data, error } = await supabase
@@ -64,7 +69,7 @@ router.get('/', protect, authorize(['supervisor', 'admin']), async (req, res, ne
             .order('created_at', { ascending: false });
 
         if (error) {
-            console.error('[Projects] DB Error:', error.message);
+            (req.log || logger).error({ err: error.message }, 'Projects DB error');
             throw error;
         }
 
@@ -75,24 +80,18 @@ router.get('/', protect, authorize(['supervisor', 'admin']), async (req, res, ne
 });
 
 // Create new project
-router.post('/', protect, authorize(['supervisor', 'admin']), async (req, res, next) => {
+router.post('/', protect, authorize(['supervisor', 'admin']), writeUserLimiter, validate({ body: createProjectSchema }), async (req, res, next) => {
     try {
         if (!req.orgId) {
-            return res.status(403).json({ error: 'Organization context required' });
+            return next(AppError.forbidden('Organization context required', 'ORG_REQUIRED'));
         }
 
         const { name, description, budget, site_location, start_date, end_date, work_type, total_work_target } = req.body;
-        if (!name || typeof name !== 'string' || !name.trim()) {
-            return res.status(400).json({ error: 'Project name is required' });
-        }
-        if (budget !== undefined && budget !== null && budget !== '' && parsePositiveAmount(budget) === null && Number(budget) !== 0) {
-            return res.status(400).json({ error: 'Budget must be a non-negative number' });
-        }
 
         const { data, error } = await supabase
             .from('projects')
             .insert({
-                name: name.trim(),
+                name,
                 description,
                 budget,
                 site_location,
@@ -113,7 +112,7 @@ router.post('/', protect, authorize(['supervisor', 'admin']), async (req, res, n
 });
 
 // Get project by ID
-router.get('/:id', protect, authorize(['supervisor', 'admin']), async (req, res, next) => {
+router.get('/:id', protect, authorize(['supervisor', 'admin']), validate({ params: idParamSchema }), async (req, res, next) => {
     try {
         const { id } = req.params;
         const { data, error } = await supabase
@@ -121,11 +120,10 @@ router.get('/:id', protect, authorize(['supervisor', 'admin']), async (req, res,
             .select('*')
             .eq('id', id)
             .eq('organization_id', req.orgId)
-            .or('is_deleted.eq.false,is_deleted.is.null')
             .maybeSingle();
 
         if (error) throw error;
-        if (!data) return res.status(404).json({ error: 'Project not found' });
+        if (!data || data.is_deleted === true) return next(AppError.notFound('Project not found'));
 
         res.json(data);
     } catch (error) {
@@ -134,21 +132,21 @@ router.get('/:id', protect, authorize(['supervisor', 'admin']), async (req, res,
 });
 
 // Get AI Project Intelligence (Predictive analytics) scoped to org
-router.get('/:id/intelligence', protect, authorize(['supervisor', 'admin']), async (req, res, next) => {
+router.get('/:id/intelligence', protect, authorize(['supervisor', 'admin']), validate({ params: idParamSchema }), async (req, res, next) => {
     try {
         const { id } = req.params;
         const insight = await intelligenceService.getProjectHealth(id, req.orgId);
         res.json(insight);
     } catch (error) {
         if (error.message === 'Project not found') {
-            return res.status(404).json({ error: 'Project not found' });
+            return next(AppError.notFound('Project not found'));
         }
         next(error);
     }
 });
 
 // Soft delete project (Move to trash using canonical `data` JSONB schema)
-router.delete('/:id', protect, authorize(['supervisor', 'admin']), async (req, res, next) => {
+router.delete('/:id', protect, authorize(['supervisor', 'admin']), writeUserLimiter, validate({ params: idParamSchema }), async (req, res, next) => {
     try {
         const { id } = req.params;
         const orgId = req.orgId;
@@ -158,12 +156,11 @@ router.delete('/:id', protect, authorize(['supervisor', 'admin']), async (req, r
             .select('*')
             .eq('id', id)
             .eq('organization_id', orgId)
-            .or('is_deleted.eq.false,is_deleted.is.null')
             .maybeSingle();
 
         if (fetchError) throw fetchError;
-        if (!project) {
-            return res.status(404).json({ error: 'Project not found' });
+        if (!project || project.is_deleted === true) {
+            return next(AppError.notFound('Project not found'));
         }
 
         const deletedAt = new Date().toISOString();
@@ -187,7 +184,7 @@ router.delete('/:id', protect, authorize(['supervisor', 'admin']), async (req, r
             });
 
         if (trashError) {
-            console.error('[ProjectDelete] Trash log error:', trashError.message);
+            (req.log || logger).error({ err: trashError.message, projectId: id }, 'ProjectDelete trash log error');
             await supabase
                 .from('projects')
                 .update({ is_deleted: false, deleted_at: null })

@@ -21,7 +21,10 @@ export const projectService = {
             },
             body: JSON.stringify(projectData)
         });
-        if (!response.ok) throw new Error("Failed to create project");
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw new Error(body.message || body.error || "Failed to create project");
+        }
         return await response.json();
     },
 
@@ -30,7 +33,10 @@ export const projectService = {
         const response = await fetch(`${API_BASE}/api/projects/${id}`, {
             headers: { 'Authorization': `Bearer ${session?.access_token}` }
         });
-        if (!response.ok) throw new Error("Failed to fetch project details");
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw new Error(body.message || body.error || "Failed to fetch project details");
+        }
         return await response.json();
     }
 };

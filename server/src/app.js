@@ -29,7 +29,8 @@ app.use(cors({
         return callback(new Error('Origin not allowed by CORS policy'));
     },
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-organization-id']
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-organization-id', 'Idempotency-Key', 'If-Match', 'X-Request-Id'],
+    exposedHeaders: ['X-Request-Id', 'X-Idempotent-Replay']
 }));
 
 // Keep default body limit tight; OCR base64 endpoint opts into a larger cap below

@@ -6,25 +6,31 @@ import { supabase } from "@/api/supabase";
 const DB_NAME = "ShramFlowOffline";
 const DB_VERSION = 1;
 const STORE_NAME = "workClaims";
+const MAX_ATTEMPTS = 5;
+const MAX_BACKOFF_MS = 300000; // 5 minutes
 
 class OfflineStorageService {
     constructor() {
         this.db = null;
-        this.isOnline = navigator.onLine;
+        this.isOnline = typeof navigator === "undefined" ? true : navigator.onLine;
         this.syncInProgress = false;
         this.listeners = new Set();
 
-        this.initDB();
+        if (typeof indexedDB !== "undefined") {
+            this.initDB().catch(() => {});
+        }
 
-        // Listen to online/offline events
-        window.addEventListener("online", () => {
-            this.isOnline = true;
-            this.syncPendingClaims();
-        });
+        if (typeof window !== "undefined") {
+            // Listen to online/offline events
+            window.addEventListener("online", () => {
+                this.isOnline = true;
+                this.syncPendingClaims();
+            });
 
-        window.addEventListener("offline", () => {
-            this.isOnline = false;
-        });
+            window.addEventListener("offline", () => {
+                this.isOnline = false;
+            });
+        }
     }
 
     async initDB() {
@@ -95,6 +101,9 @@ class OfflineStorageService {
             ...claim,
             localId,
             syncStatus: "pending",
+            attempts: 0,
+            nextRetryAt: null,
+            serverRecord: null,
             createdAt: new Date().toISOString(),
             lastSyncAttempt: null,
             syncError: null,
@@ -146,7 +155,7 @@ class OfflineStorageService {
         });
     }
 
-    // Get failed claims
+    // Get failed claims (includes permanently failed and conflict records)
     async getFailedClaims() {
         const db = await this.getDB();
 
@@ -161,8 +170,14 @@ class OfflineStorageService {
         });
     }
 
-    // Update claim status
-    async updateClaimStatus(localId, status, error) {
+    // Get conflict claims awaiting supervisor/worker review
+    async getConflictClaims() {
+        const all = await this.getAllClaims();
+        return (all || []).filter((c) => c.syncStatus === "conflict");
+    }
+
+    // Update claim fields safely without changing IndexedDB schema version
+    async patchClaim(localId, patch) {
         const db = await this.getDB();
 
         return new Promise((resolve, reject) => {
@@ -173,22 +188,53 @@ class OfflineStorageService {
             getRequest.onsuccess = () => {
                 const claim = getRequest.result;
                 if (claim) {
-                    claim.syncStatus = status;
-                    claim.lastSyncAttempt = new Date().toISOString();
-                    if (error) claim.syncError = error;
-
-                    const putRequest = store.put(claim);
+                    const updated = { ...claim, ...patch };
+                    const putRequest = store.put(updated);
                     putRequest.onsuccess = () => {
                         this.notifyListeners();
-                        resolve();
+                        resolve(updated);
                     };
                     putRequest.onerror = () => reject(putRequest.error);
                 } else {
-                    resolve();
+                    resolve(null);
                 }
             };
             getRequest.onerror = () => reject(getRequest.error);
         });
+    }
+
+    // Update claim status
+    async updateClaimStatus(localId, status, error, extra = {}) {
+        return this.patchClaim(localId, {
+            syncStatus: status,
+            lastSyncAttempt: new Date().toISOString(),
+            syncError: error ?? null,
+            ...extra,
+        });
+    }
+
+    // Reset a failed/conflict claim so the user can retry manually
+    async retryClaim(localId, { forceOverwrite = false } = {}) {
+        const updates = {
+            syncStatus: "pending",
+            attempts: 0,
+            nextRetryAt: null,
+            syncError: null,
+            serverRecord: null,
+        };
+        if (forceOverwrite) {
+            updates.baseUpdatedAt = null;
+        }
+        const updated = await this.patchClaim(localId, updates);
+        if (updated && this.isOnline) {
+            await this.syncPendingClaims();
+        }
+        return updated;
+    }
+
+    // Discard a failed/conflict claim explicitly
+    async discardClaim(localId) {
+        return this.deleteClaim(localId);
     }
 
     // Delete synced claim
@@ -224,18 +270,45 @@ class OfflineStorageService {
         return publicUrl;
     }
 
-    // Sync a single claim
+    // Sync a single claim with conflict detection and bounded backoff
     async syncClaim(claim, userId) {
+        const attempts = claim.attempts || 0;
         try {
+            // Check for concurrent server updates before overwriting
+            if (claim.baseUpdatedAt) {
+                const { data: existingServer, error: lookupError } = await supabase
+                    .from("work_claims")
+                    .select("id, updated_at, claimed_meters, status, notes")
+                    .eq("labourer_id", claim.labourerId)
+                    .eq("date", claim.date)
+                    .maybeSingle();
+
+                if (lookupError) throw lookupError;
+                if (
+                    existingServer?.updated_at &&
+                    Date.parse(existingServer.updated_at) !== Date.parse(claim.baseUpdatedAt)
+                ) {
+                    await this.updateClaimStatus(
+                        claim.localId,
+                        "conflict",
+                        "Server record was updated after this offline claim was created.",
+                        { serverRecord: existingServer }
+                    );
+                    return { outcome: "conflict" };
+                }
+            }
+
             let photoUrl = claim.photoUrl;
             let photoUrlAfter = claim.photoUrlAfter;
 
-            // Upload photos if stored as base64
-            if (claim.photoBase64 && !claim.photoUrl) {
+            // Upload photos if stored as base64 (persist URL back to avoid re-uploading on retry)
+            if (claim.photoBase64 && !photoUrl) {
                 photoUrl = await this.uploadPhoto(claim.photoBase64, userId, "before");
+                await this.patchClaim(claim.localId, { photoUrl });
             }
-            if (claim.photoAfterBase64 && !claim.photoUrlAfter) {
+            if (claim.photoAfterBase64 && !photoUrlAfter) {
                 photoUrlAfter = await this.uploadPhoto(claim.photoAfterBase64, userId, "after");
+                await this.patchClaim(claim.localId, { photoUrlAfter });
             }
 
             // Upsert to Supabase
@@ -260,41 +333,63 @@ class OfflineStorageService {
 
             // Remove from local storage after successful sync
             await this.deleteClaim(claim.localId);
+            return { outcome: "synced" };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "Unknown error";
-            await this.updateClaimStatus(claim.localId, "failed", errorMessage);
+            const nextAttempts = attempts + 1;
+            if (nextAttempts >= MAX_ATTEMPTS) {
+                await this.updateClaimStatus(claim.localId, "failed", errorMessage, {
+                    attempts: nextAttempts,
+                    nextRetryAt: null,
+                });
+            } else {
+                const backoffMs = Math.min(MAX_BACKOFF_MS, 2000 * Math.pow(2, nextAttempts - 1));
+                await this.updateClaimStatus(claim.localId, "pending", errorMessage, {
+                    attempts: nextAttempts,
+                    nextRetryAt: Date.now() + backoffMs,
+                });
+            }
             throw error;
         }
     }
 
-    // Sync all pending claims
+    // Sync all eligible pending claims (respects backoff, retry cap, and auth session)
     async syncPendingClaims() {
         if (this.syncInProgress || !this.isOnline) {
-            return { synced: 0, failed: 0 };
+            return { synced: 0, failed: 0, conflicts: 0 };
         }
 
         this.syncInProgress = true;
         let synced = 0;
         let failed = 0;
+        let conflicts = 0;
 
         try {
+            const now = Date.now();
             const pendingClaims = await this.getPendingClaims();
-            const failedClaims = await this.getFailedClaims();
-            const allToSync = [...pendingClaims, ...failedClaims];
+            const eligible = pendingClaims.filter(
+                (claim) => (claim.attempts || 0) < MAX_ATTEMPTS && (!claim.nextRetryAt || now >= claim.nextRetryAt)
+            );
 
-            // Get current user
-            const {
-                data: { user },
-            } = await supabase.auth.getUser();
-            if (!user) {
-                this.syncInProgress = false;
-                return { synced: 0, failed: allToSync.length };
+            if (eligible.length === 0) {
+                return { synced: 0, failed: 0, conflicts: 0 };
             }
 
-            for (const claim of allToSync) {
+            // Require an active session; pause without burning attempts if signed out/expired
+            const { data: sessionData } = await supabase.auth.getSession();
+            const user = sessionData?.session?.user;
+            if (!user) {
+                return { synced: 0, failed: 0, conflicts: 0, pausedForAuth: true };
+            }
+
+            for (const claim of eligible) {
                 try {
-                    await this.syncClaim(claim, user.id);
-                    synced++;
+                    const result = await this.syncClaim(claim, user.id);
+                    if (result?.outcome === "conflict") {
+                        conflicts++;
+                    } else {
+                        synced++;
+                    }
                 } catch {
                     failed++;
                 }
@@ -304,19 +399,21 @@ class OfflineStorageService {
             this.notifyListeners();
         }
 
-        return { synced, failed };
+        return { synced, failed, conflicts };
     }
 
     // Get counts for UI display
     async getCounts() {
-        const pending = await this.getPendingClaims();
-        const failed = await this.getFailedClaims();
         const all = await this.getAllClaims();
+        const pending = all.filter((c) => c.syncStatus === "pending").length;
+        const failed = all.filter((c) => c.syncStatus === "failed").length;
+        const conflicts = all.filter((c) => c.syncStatus === "conflict").length;
 
         return {
-            pending: pending.length,
-            failed: failed.length,
-            synced: all.length - pending.length - failed.length,
+            pending,
+            failed,
+            conflicts,
+            synced: Math.max(0, all.length - pending - failed - conflicts),
         };
     }
 

@@ -2,6 +2,21 @@ import { supabase } from '@/api/supabase';
 import { WorkEntry } from '@/features/work/models/WorkEntry';
 import { API_BASE } from '@/api/api';
 
+function createRequestId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `req-${crypto.randomUUID()}`;
+    }
+    return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function buildHttpError(response, errorBody, fallbackMessage) {
+    const err = new Error(errorBody?.error || errorBody?.message || fallbackMessage);
+    err.status = response.status;
+    if (errorBody?.code) err.code = errorBody.code;
+    if (errorBody?.serverRecord) err.serverRecord = errorBody.serverRecord;
+    return err;
+}
+
 /**
  * WorkService
  * Handles work entries, disputes, and related data.
@@ -55,10 +70,15 @@ export const workService = {
     /**
      * Create a new work entry
      * @param {Object} entryData
+     * @param {Object} [options]
+     * @param {boolean} [options.skipOfflineEnqueue] - True when invoked from offlineSyncService to avoid duplicate re-enqueueing
+     * @param {string} [options.idempotencyKey] - Stable key sent as Idempotency-Key header
      * @returns {Promise<WorkEntry>}
      */
-    async createWorkEntry(entryData) {
-        if (!navigator.onLine) {
+    async createWorkEntry(entryData, options = {}) {
+        const { skipOfflineEnqueue = false, idempotencyKey } = options;
+
+        if (!skipOfflineEnqueue && !navigator.onLine) {
             const { offlineSyncService } = await import('./offlineSyncService');
             const offlineId = await offlineSyncService.enqueueWorkEntry(entryData);
             return new WorkEntry({ ...entryData, id: offlineId, status: 'pending' });
@@ -68,21 +88,26 @@ export const workService = {
         const token = session?.access_token;
 
         if (!token) {
-            throw new Error("Authentication token required to create work entry");
+            const authErr = new Error("Authentication token required to create work entry");
+            authErr.status = 401;
+            throw authErr;
         }
+
+        const requestKey = idempotencyKey || createRequestId();
 
         const response = await fetch(`${API_BASE}/api/work`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
+                'Authorization': `Bearer ${token}`,
+                'Idempotency-Key': requestKey
             },
             body: JSON.stringify(entryData)
         });
 
         if (!response.ok) {
-            const error = await response.json().catch(() => ({}));
-            throw new Error(error.error || 'Failed to create work entry');
+            const errorBody = await response.json().catch(() => ({}));
+            throw buildHttpError(response, errorBody, 'Failed to create work entry');
         }
         const data = await response.json();
         return new WorkEntry(data);
@@ -91,10 +116,15 @@ export const workService = {
     /**
      * Create multiple work entries (Bulk Insert)
      * @param {Object[]} entriesData
+     * @param {Object} [options]
+     * @param {boolean} [options.skipOfflineEnqueue]
+     * @param {string} [options.idempotencyKey]
      * @returns {Promise<WorkEntry[]>}
      */
-    async createBulkWorkEntries(entriesData) {
-        if (!navigator.onLine) {
+    async createBulkWorkEntries(entriesData, options = {}) {
+        const { skipOfflineEnqueue = false, idempotencyKey } = options;
+
+        if (!skipOfflineEnqueue && !navigator.onLine) {
             const { offlineSyncService } = await import('./offlineSyncService');
             const batchId = await offlineSyncService.enqueueBulkWorkEntries(entriesData);
             return entriesData.map((e, idx) => new WorkEntry({ ...e, id: `${batchId}-${idx}`, status: 'pending' }));
@@ -104,26 +134,70 @@ export const workService = {
         const token = session?.access_token;
 
         if (!token) {
-            throw new Error("Authentication token required for bulk insert");
+            const authErr = new Error("Authentication token required for bulk insert");
+            authErr.status = 401;
+            throw authErr;
         }
+
+        const requestKey = idempotencyKey || createRequestId();
 
         const response = await fetch(`${API_BASE}/api/work/bulk`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
+                'Authorization': `Bearer ${token}`,
+                'Idempotency-Key': requestKey
             },
             body: JSON.stringify({ entries: entriesData })
         });
 
         if (!response.ok) {
-            const error = await response.json().catch(() => ({}));
-            if (import.meta.env.DEV) console.error('[WorkService] Bulk insert failed:', error);
-            throw new Error(error.error || 'Failed to save bulk entries');
+            const errorBody = await response.json().catch(() => ({}));
+            if (import.meta.env.DEV) console.error('[WorkService] Bulk insert failed:', errorBody);
+            throw buildHttpError(response, errorBody, 'Failed to save bulk entries');
         }
 
         const data = await response.json();
         return data.map(entry => new WorkEntry(entry));
+    },
+
+    /**
+     * Update an existing work entry with optional optimistic concurrency check.
+     * @param {string} id
+     * @param {Object} updates
+     * @param {Object} [options]
+     * @param {string} [options.expectedUpdatedAt]
+     */
+    async updateWorkEntry(id, updates, options = {}) {
+        const { data: { session } } = await supabase.auth.getSession();
+        const token = session?.access_token;
+
+        if (!token) {
+            const authErr = new Error("Authentication token required to update work entry");
+            authErr.status = 401;
+            throw authErr;
+        }
+
+        const headers = {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${token}`
+        };
+        if (options.expectedUpdatedAt) {
+            headers['If-Match'] = options.expectedUpdatedAt;
+        }
+
+        const response = await fetch(`${API_BASE}/api/work/${id}`, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify(updates)
+        });
+
+        if (!response.ok) {
+            const errorBody = await response.json().catch(() => ({}));
+            throw buildHttpError(response, errorBody, 'Failed to update work entry');
+        }
+
+        return await response.json();
     },
 
     /**

@@ -58,6 +58,96 @@ function parsePositiveAmount(value) {
 }
 
 /**
+ * Converts a numeric rupee value into integer paise using Math.round to prevent
+ * IEEE-754 floating-point drift (e.g. 0.1 + 0.2 !== 0.3).
+ * Returns null for non-finite or non-numeric inputs.
+ */
+function toPaise(value) {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return Math.round((num + Number.EPSILON) * 100);
+}
+
+/**
+ * Converts integer paise back to a 2-decimal rupee number.
+ */
+function fromPaise(paise) {
+    if (!Number.isFinite(paise)) return null;
+    return Number((Math.round(paise) / 100).toFixed(2));
+}
+
+/**
+ * Computes volume * rate rounded to exact integer paise and returned as rupees.
+ * Returns null if either input is non-finite or negative.
+ */
+function calculateAmount(volume, rate) {
+    if (volume === null || volume === undefined || volume === '' || typeof volume === 'boolean') return null;
+    if (rate === null || rate === undefined || rate === '' || typeof rate === 'boolean') return null;
+    const v = Number(volume);
+    const r = Number(rate);
+    if (!Number.isFinite(v) || !Number.isFinite(r) || v < 0 || r < 0) return null;
+    const paise = Math.round((v * r + Number.EPSILON) * 100);
+    if (!Number.isSafeInteger(paise)) return null;
+    return fromPaise(paise);
+}
+
+const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:/-]+$/;
+const MAX_IDEMPOTENCY_KEY_LENGTH = 128;
+
+/**
+ * Validates and normalizes an idempotency key from header or body.
+ * Returns { key: string | null, error: string | null }.
+ */
+function parseIdempotencyKey(rawKey) {
+    if (rawKey === undefined || rawKey === null || rawKey === '') {
+        return { key: null, error: null };
+    }
+    if (typeof rawKey !== 'string') {
+        return { key: null, error: 'Idempotency-Key must be a string' };
+    }
+    const trimmed = rawKey.trim();
+    if (!trimmed) return { key: null, error: null };
+    if (trimmed.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+        return { key: null, error: `Idempotency-Key exceeds max length of ${MAX_IDEMPOTENCY_KEY_LENGTH}` };
+    }
+    if (!IDEMPOTENCY_KEY_REGEX.test(trimmed)) {
+        return { key: null, error: 'Idempotency-Key contains invalid characters' };
+    }
+    return { key: trimmed, error: null };
+}
+
+/**
+ * Extracts and validates Idempotency-Key from request header (preferred) or body fallback.
+ */
+function extractIdempotencyKey(req, bodyFallback) {
+    const headerVal = req?.headers?.['idempotency-key'];
+    const raw = headerVal !== undefined ? headerVal : bodyFallback;
+    return parseIdempotencyKey(raw);
+}
+
+/**
+ * Extracts optional optimistic-concurrency timestamp from If-Match header or body expected_updated_at.
+ * Returns { expectedUpdatedAt: string | null, error: string | null }.
+ */
+function extractExpectedUpdatedAt(req) {
+    const ifMatch = req?.headers?.['if-match'];
+    const raw = ifMatch !== undefined ? ifMatch : req?.body?.expected_updated_at;
+    if (raw === undefined || raw === null || raw === '') {
+        return { expectedUpdatedAt: null, error: null };
+    }
+    if (typeof raw !== 'string') {
+        return { expectedUpdatedAt: null, error: 'expected_updated_at / If-Match must be a string timestamp' };
+    }
+    const cleaned = raw.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+    const parsed = Date.parse(cleaned);
+    if (Number.isNaN(parsed)) {
+        return { expectedUpdatedAt: null, error: 'expected_updated_at / If-Match must be a valid ISO timestamp' };
+    }
+    return { expectedUpdatedAt: cleaned, error: null };
+}
+
+/**
  * Picks only allowlisted own properties whose value is not undefined.
  */
 function pickFields(source, allowedKeys) {
@@ -102,6 +192,12 @@ module.exports = {
     escapeCsvCell,
     clampPagination,
     parsePositiveAmount,
+    toPaise,
+    fromPaise,
+    calculateAmount,
+    parseIdempotencyKey,
+    extractIdempotencyKey,
+    extractExpectedUpdatedAt,
     pickFields,
     extractJsonArray,
     sanitizePromptText

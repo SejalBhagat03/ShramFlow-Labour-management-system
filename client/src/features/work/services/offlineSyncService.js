@@ -1,12 +1,16 @@
 import { get, set, update, del } from 'idb-keyval';
 import { workService } from './workService';
 
+// Preserve existing storage keys so queued offline records are never lost on upgrade
 const QUEUE_KEY = 'offline-work-entry-queue';
 const FAILED_QUEUE_KEY = 'offline-work-entry-failed';
 const MAX_ATTEMPTS = 5;
+const MAX_BACKOFF_MS = 300000; // 5 minutes
+const PERMANENT_CLIENT_STATUSES = new Set([400, 403, 404, 409, 422]);
 
 let syncInProgress = false;
 let listenersBound = false;
+const subscribers = new Set();
 
 function createOfflineId() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -25,6 +29,20 @@ function stripInternalMeta(entry) {
     return clean;
 }
 
+function isOnline() {
+    return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+}
+
+function notifySubscribers() {
+    subscribers.forEach((fn) => {
+        try {
+            fn();
+        } catch {
+            // Do not let a UI listener break queue syncing
+        }
+    });
+}
+
 export const offlineSyncService = {
     async enqueueWorkEntry(entryData) {
         const offlineId = createOfflineId();
@@ -40,7 +58,8 @@ export const offlineSyncService = {
             return queue;
         });
 
-        if (navigator.onLine) {
+        notifySubscribers();
+        if (isOnline()) {
             this.syncQueue();
         }
         return offlineId;
@@ -60,7 +79,8 @@ export const offlineSyncService = {
             return queue;
         });
 
-        if (navigator.onLine) {
+        notifySubscribers();
+        if (isOnline()) {
             this.syncQueue();
         }
         return offlineId;
@@ -79,15 +99,18 @@ export const offlineSyncService = {
     },
 
     async getQueue() {
-        return (await get(QUEUE_KEY)) || [];
+        const q = await get(QUEUE_KEY);
+        return Array.isArray(q) ? q : [];
     },
 
     async getFailedQueue() {
-        return (await get(FAILED_QUEUE_KEY)) || [];
+        const q = await get(FAILED_QUEUE_KEY);
+        return Array.isArray(q) ? q : [];
     },
 
     async clearQueue() {
         await del(QUEUE_KEY);
+        notifySubscribers();
     },
 
     async getPendingCount() {
@@ -95,53 +118,149 @@ export const offlineSyncService = {
         return queue.length;
     },
 
+    async getCounts() {
+        const [queue, failed] = await Promise.all([this.getQueue(), this.getFailedQueue()]);
+        const conflicts = failed.filter(item => item?._error_code === 'CONFLICT' || item?._error_status === 409).length;
+        return {
+            pending: queue.length,
+            failed: failed.length,
+            conflicts
+        };
+    },
+
+    async retryFailedItem(offlineId) {
+        let found = null;
+        await update(FAILED_QUEUE_KEY, (val) => {
+            const list = Array.isArray(val) ? val : [];
+            const next = [];
+            for (const item of list) {
+                if (!found && item?._offline_id === offlineId) {
+                    found = item;
+                } else {
+                    next.push(item);
+                }
+            }
+            return next;
+        });
+
+        if (!found) return false;
+
+        await update(QUEUE_KEY, (val) => {
+            const queue = Array.isArray(val) ? val : [];
+            const retryItem = { ...found };
+            retryItem._attempts = 0;
+            delete retryItem._next_retry_at;
+            delete retryItem._failed_at;
+            delete retryItem._last_error;
+            delete retryItem._error_status;
+            delete retryItem._error_code;
+            queue.push(retryItem);
+            return queue;
+        });
+
+        notifySubscribers();
+        if (isOnline()) {
+            await this.syncQueue();
+        }
+        return true;
+    },
+
+    async discardFailedItem(offlineId) {
+        let removed = false;
+        await update(FAILED_QUEUE_KEY, (val) => {
+            const list = Array.isArray(val) ? val : [];
+            const next = list.filter((item) => {
+                if (item?._offline_id === offlineId) {
+                    removed = true;
+                    return false;
+                }
+                return true;
+            });
+            return next;
+        });
+        if (removed) notifySubscribers();
+        return removed;
+    },
+
     async syncQueue() {
-        if (!navigator.onLine || syncInProgress) {
-            return { synced: 0, remaining: (await this.getQueue()).length, failed: 0 };
+        if (!isOnline() || syncInProgress) {
+            return { synced: 0, remaining: (await this.getQueue()).length, failed: 0, pausedForAuth: false };
         }
 
         syncInProgress = true;
         let syncedCount = 0;
         let failedCount = 0;
+        let pausedForAuth = false;
         const remainingQueue = [];
         const newlyFailed = [];
 
         try {
             const queue = await this.getQueue();
             if (queue.length === 0) {
-                return { synced: 0, remaining: 0, failed: 0 };
+                return { synced: 0, remaining: 0, failed: 0, pausedForAuth: false };
             }
 
             const now = Date.now();
-            for (const entry of queue) {
-                const attempts = entry._attempts || 0;
+            for (let i = 0; i < queue.length; i++) {
+                const rawEntry = queue[i];
+                // Lazily assign a stable idempotency key to any legacy queued entry lacking one
+                const entry = rawEntry?._offline_id
+                    ? rawEntry
+                    : { ...rawEntry, _offline_id: createOfflineId() };
 
+                if (pausedForAuth) {
+                    remainingQueue.push(entry);
+                    continue;
+                }
+
+                const attempts = entry._attempts || 0;
                 if (entry._next_retry_at && now < entry._next_retry_at) {
                     remainingQueue.push(entry);
                     continue;
                 }
 
                 try {
+                    const reqOptions = {
+                        skipOfflineEnqueue: true,
+                        idempotencyKey: entry._offline_id
+                    };
+
                     if (entry._type === 'bulk') {
-                        await workService.createBulkWorkEntries(entry._entries || []);
+                        await workService.createBulkWorkEntries(entry._entries || [], reqOptions);
                     } else {
-                        await workService.createWorkEntry(stripInternalMeta(entry));
+                        await workService.createWorkEntry(stripInternalMeta(entry), reqOptions);
                     }
                     syncedCount++;
                 } catch (err) {
+                    const status = err?.status;
+
+                    // Pause cleanly on expired auth without burning retry attempts or losing entries
+                    if (status === 401) {
+                        pausedForAuth = true;
+                        remainingQueue.push({
+                            ...entry,
+                            _last_error: err.message || 'Authentication required'
+                        });
+                        continue;
+                    }
+
+                    const isPermanent = PERMANENT_CLIENT_STATUSES.has(status);
                     const nextAttempts = attempts + 1;
                     console.error('[OfflineSync] Failed to sync entry:', err.message);
-                    if (nextAttempts >= MAX_ATTEMPTS) {
+
+                    if (isPermanent || nextAttempts >= MAX_ATTEMPTS) {
                         failedCount++;
                         newlyFailed.push({
                             ...entry,
                             _attempts: nextAttempts,
+                            _error_status: status || null,
+                            _error_code: err?.code || (status === 409 ? 'CONFLICT' : null),
+                            _server_record: err?.serverRecord || null,
                             _last_error: err.message,
                             _failed_at: new Date().toISOString()
                         });
                     } else {
-                        // Exponential backoff capped at 5 minutes
-                        const backoffMs = Math.min(300000, 2000 * Math.pow(2, nextAttempts - 1));
+                        const backoffMs = Math.min(MAX_BACKOFF_MS, 2000 * Math.pow(2, nextAttempts - 1));
                         remainingQueue.push({
                             ...entry,
                             _attempts: nextAttempts,
@@ -160,16 +279,22 @@ export const offlineSyncService = {
                 ]);
             }
 
-            if (syncedCount > 0) {
+            if ((syncedCount > 0 || failedCount > 0) && typeof window !== 'undefined') {
                 window.dispatchEvent(new CustomEvent('offline-sync-complete', {
-                    detail: { count: syncedCount, remaining: remainingQueue.length, failed: failedCount }
+                    detail: { count: syncedCount, remaining: remainingQueue.length, failed: failedCount, pausedForAuth }
                 }));
             }
 
-            return { synced: syncedCount, remaining: remainingQueue.length, failed: failedCount };
+            notifySubscribers();
+            return { synced: syncedCount, remaining: remainingQueue.length, failed: failedCount, pausedForAuth };
         } finally {
             syncInProgress = false;
         }
+    },
+
+    subscribe(listener) {
+        subscribers.add(listener);
+        return () => subscribers.delete(listener);
     },
 
     setupListeners() {

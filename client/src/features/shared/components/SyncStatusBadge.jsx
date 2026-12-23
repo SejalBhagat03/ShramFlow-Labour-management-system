@@ -7,10 +7,10 @@ import { useOfflineSync } from '@/features/work/hooks/useOfflineSync';
 
 export const SyncStatusBadge = ({ showDetails = false, className }) => {
   const { t } = useTranslation();
-  const { isOnline, pendingCount, failedCount, isSyncing, syncNow } = useOfflineSync();
+  const { isOnline, pendingCount, failedCount, conflictCount, isSyncing, syncNow } = useOfflineSync();
 
   // Determine status
-  const hasIssues = pendingCount > 0 || failedCount > 0;
+  const hasIssues = pendingCount > 0 || failedCount > 0 || conflictCount > 0;
 
   if (!showDetails) {
     // Compact badge view
@@ -43,7 +43,7 @@ export const SyncStatusBadge = ({ showDetails = false, className }) => {
             ? t('syncing')
             : isOnline
               ? hasIssues
-                ? `${pendingCount + failedCount} ${t('pending')}`
+                ? `${pendingCount + failedCount + conflictCount} ${t('pending')}`
                 : t('synced')
               : t('offline')}
         </span>
@@ -82,7 +82,7 @@ export const SyncStatusBadge = ({ showDetails = false, className }) => {
         )}
       </div>
 
-      {(pendingCount > 0 || failedCount > 0) && (
+      {(pendingCount > 0 || failedCount > 0 || conflictCount > 0) && (
         <div className="flex items-center gap-3 text-xs">
           {pendingCount > 0 && (
             <div className="flex items-center gap-1 text-warning">
@@ -98,6 +98,12 @@ export const SyncStatusBadge = ({ showDetails = false, className }) => {
               <span>
                 {failedCount} {t('failed')}
               </span>
+            </div>
+          )}
+          {conflictCount > 0 && (
+            <div className="flex items-center gap-1 text-warning">
+              <AlertTriangle className="h-3 w-3" />
+              <span>{conflictCount} conflict(s)</span>
             </div>
           )}
         </div>

@@ -1,12 +1,19 @@
 import { supabase } from '@/api/supabase';
 import { API_BASE } from '@/api/api';
 
+function createPaymentRequestKey() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return `pay-${crypto.randomUUID()}`;
+    }
+    return `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
  * PaymentService
  * Handles communication with the Express backend for Razorpay and manual payments.
  */
 export const paymentService = {
-    async createOrder(amount, labourerId, supervisorId) {
+    async createOrder(amount, labourerId, _supervisorId, options = {}) {
         const { data: { session } } = await supabase.auth.getSession();
         const token = session?.access_token;
         if (!token) throw new Error('Authentication required');
@@ -15,12 +22,12 @@ export const paymentService = {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
+                'Authorization': `Bearer ${token}`,
+                'Idempotency-Key': options.idempotencyKey || createPaymentRequestKey(),
             },
             body: JSON.stringify({
                 amount,
                 labourer_id: labourerId,
-                supervisor_id: supervisorId,
             }),
         });
 
@@ -58,7 +65,7 @@ export const paymentService = {
         return await response.json();
     },
 
-    async createManualPayment(paymentData) {
+    async createManualPayment(paymentData, options = {}) {
         const { data: { session } } = await supabase.auth.getSession();
         const token = session?.access_token;
         if (!token) throw new Error('Authentication required');
@@ -67,7 +74,8 @@ export const paymentService = {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
+                'Authorization': `Bearer ${token}`,
+                'Idempotency-Key': options.idempotencyKey || createPaymentRequestKey(),
             },
             body: JSON.stringify(paymentData),
         });
@@ -95,7 +103,7 @@ export const paymentService = {
         });
     },
 
-    async autoSettle(params = { global: true, method: 'cash' }) {
+    async autoSettle(params = { global: true, method: 'cash' }, options = {}) {
         const { data: { session } } = await supabase.auth.getSession();
         const token = session?.access_token;
         if (!token) throw new Error('Authentication required');
@@ -104,7 +112,8 @@ export const paymentService = {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
+                'Authorization': `Bearer ${token}`,
+                'Idempotency-Key': options.idempotencyKey || createPaymentRequestKey(),
             },
             body: JSON.stringify(params),
         });

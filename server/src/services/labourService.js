@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { toPaise, fromPaise } = require('../utils/helpers');
 
 /**
  * LabourService
@@ -31,33 +32,33 @@ class LabourService {
 
         if (ledgerError) throw ledgerError;
 
-        // 3. Calculate running balance and summaries
-        let runningBalance = 0;
-        let totalEarned = 0;
-        let totalPaid = 0;
-        let totalAdvances = 0;
-        let totalDeductions = 0;
+        // 3. Calculate running balance and summaries using integer paise (avoids float drift)
+        let runningBalancePaise = 0;
+        let totalEarnedPaise = 0;
+        let totalPaidPaise = 0;
+        let totalAdvancesPaise = 0;
+        let totalDeductionsPaise = 0;
 
         const ledgerEntries = (transactions || []).map(tx => {
-            const amount = Number(tx.amount || 0);
-            
+            const amountPaise = toPaise(tx.amount) ?? 0;
+
             if (tx.transaction_type === 'CREDIT') {
-                runningBalance += amount;
-                totalEarned += amount;
+                runningBalancePaise += amountPaise;
+                totalEarnedPaise += amountPaise;
             } else {
-                runningBalance -= amount;
+                runningBalancePaise -= amountPaise;
                 if (tx.category === 'advance') {
-                    totalAdvances += amount;
+                    totalAdvancesPaise += amountPaise;
                 } else if (tx.category === 'deduction') {
-                    totalDeductions += amount;
+                    totalDeductionsPaise += amountPaise;
                 } else {
-                    totalPaid += amount;
+                    totalPaidPaise += amountPaise;
                 }
             }
 
             return {
                 ...tx,
-                running_balance: runningBalance
+                running_balance: fromPaise(runningBalancePaise)
             };
         });
 
@@ -69,11 +70,11 @@ class LabourService {
             name: labour.name,
             name_hindi: labour.name_hindi,
             phone: labour.phone,
-            totalEarned,
-            totalPaid,
-            totalAdvances,
-            totalDeductions,
-            balance: runningBalance,
+            totalEarned: fromPaise(totalEarnedPaise),
+            totalPaid: fromPaise(totalPaidPaise),
+            totalAdvances: fromPaise(totalAdvancesPaise),
+            totalDeductions: fromPaise(totalDeductionsPaise),
+            balance: fromPaise(runningBalancePaise),
             transactions: ledgerEntries
         };
     }
